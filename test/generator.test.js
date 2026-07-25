@@ -25,7 +25,6 @@ test('generator combines preset components, config components, and custom rules'
         provider: { name: 'local' },
         components: ['local/secrets'],
         custom: ['/runtime/'],
-        addons: {}
       },
       resolver
     });
@@ -53,7 +52,6 @@ test('generator works without a preset', async () => {
         provider: { name: 'local' },
         components: ['local/logs'],
         custom: [],
-        addons: {}
       },
       resolver
     });
@@ -95,7 +93,6 @@ test('generator resolves base chain for preset components', async () => {
         provider: { name: 'local' },
         components: [],
         custom: [],
-        addons: {}
       },
       resolver
     });
@@ -130,7 +127,6 @@ test('generator excludes components from preset via exclude field', async () => 
         provider: { name: 'local' },
         components: [],
         custom: [],
-        addons: {}
       },
       resolver
     });
@@ -166,7 +162,6 @@ test('generator preserves leading whitespace in component patterns', async () =>
         provider: { name: 'local' },
         components: [],
         custom: [],
-        addons: {}
       },
       resolver
     });
@@ -200,7 +195,6 @@ test('generator skips missing component instead of crashing', async () => {
         provider: { name: 'local' },
         components: ['local/nonexistent'],
         custom: ['/custom-rule/'],
-        addons: {}
       },
       resolver
     });
@@ -240,7 +234,6 @@ test('generator writes warning to stderr for missing components', async () => {
         provider: { name: 'local' },
         components: ['local/nonexistent', 'local/also-missing'],
         custom: ['/custom-rule/'],
-        addons: {}
       },
       resolver,
       env: {

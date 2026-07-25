@@ -21,7 +21,6 @@ test('explain shows preset components and custom rules', () => {
       provider: { name: 'local' },
       components: ['local/secrets'],
       custom: ['/runtime/', 'MIGRATION.md'],
-      addons: {}
     });
 
     let output = '';
@@ -64,7 +63,6 @@ test('explain without preset shows no preset section', () => {
       provider: { name: 'local' },
       components: ['local/logs'],
       custom: [],
-      addons: {}
     });
 
     let output = '';
@@ -97,7 +95,6 @@ test('explain --verbose shows full component content', () => {
       provider: { name: 'local' },
       components: [],
       custom: [],
-      addons: {}
     });
 
     let output = '';
@@ -128,7 +125,6 @@ test('explain with no custom rules shows zero count', () => {
       provider: { name: 'local' },
       components: [],
       custom: [],
-      addons: {}
     });
 
     let output = '';
@@ -172,7 +168,6 @@ test('explain shows inheritance chain for base-inheriting preset', () => {
       provider: { name: 'local' },
       components: [],
       custom: [],
-      addons: {}
     });
 
     let output = '';
@@ -214,7 +209,6 @@ test('explain shows excluded components and filters them from output', () => {
       provider: { name: 'local' },
       components: ['framework/vite'],
       custom: [],
-      addons: {}
     });
 
     let output = '';
@@ -258,7 +252,6 @@ test('explain resolves user-layer definitions for extra components', () => {
       provider: { name: 'local' },
       components: ['local/custom-rule'],
       custom: [],
-      addons: {}
     });
 
     let output = '';
@@ -294,7 +287,6 @@ test('explain skips missing preset component instead of crashing', () => {
       provider: { name: 'local' },
       components: [],
       custom: [],
-      addons: {}
     });
 
     let output = '';
@@ -330,7 +322,6 @@ test('explain skips missing extra component instead of crashing', () => {
       provider: { name: 'local' },
       components: ['local/nonexistent'],
       custom: [],
-      addons: {}
     });
 
     let output = '';
@@ -369,7 +360,6 @@ test('explain routes debugError for unreadable component to env.stderr', () => {
       provider: { name: 'local' },
       components: [],
       custom: [],
-      addons: {}
     });
 
     // Create the component file, then mock readComponent to throw EACCES

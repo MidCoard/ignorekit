@@ -54,8 +54,7 @@ function normalizeProjectConfig(input) {
     provider,
     components: normalizeStringArray(input.components, 'components'),
     exclude: normalizeStringArray(input.exclude, 'exclude'),
-    custom: normalizeStringArray(input.custom, 'custom'),
-    addons: input.addons && typeof input.addons === 'object' ? input.addons : {}
+    custom: normalizeStringArray(input.custom, 'custom')
   };
 }
 

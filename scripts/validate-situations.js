@@ -14,12 +14,6 @@ const { readJson } = require('../src/core/json');
 const { validateProviderConfig } = require('../src/core/constants');
 
 const workflows = new Set(['init', 'adopt', 'generate']);
-// v0.6.4 implements only one addon: ensureGitRepo, used by init/adopt to
-// ensure the target is a Git repo. Other names from earlier drafts
-// (`ensureDirectory`, `removeCachedIgnoredFiles`) were dropped — directory
-// creation is unconditional and cached-file removal is exposed via the
-// `--remove-cached` flag rather than a typed addon block.
-const addonTypes = new Set(['ensureGitRepo']);
 
 main();
 
@@ -116,7 +110,6 @@ function validateSituation(situation, context) {
 
   validateConfig(data, label, context);
   validateGeneration(data, label, errors);
-  validateAddons(data, label, errors);
   validateExpected(data, label, errors);
 }
 
@@ -175,28 +168,6 @@ function validateGeneration(data, label, errors) {
 
   if (data.generation.enabled === true && !data.generation.output) {
     errors.push(`${label}: enabled generation requires output`);
-  }
-}
-
-function validateAddons(data, label, errors) {
-  if (!Array.isArray(data.addons)) {
-    errors.push(`${label}: addons must be an array`);
-    return;
-  }
-
-  if (data.workflow === 'generate' && data.addons.length > 0) {
-    errors.push(`${label}: generate must not define addons`);
-  }
-
-  for (const addon of data.addons) {
-    if (!addonTypes.has(addon.type)) {
-      errors.push(`${label}: unknown addon type '${addon.type}'`);
-      continue;
-    }
-
-    if (addon.type === 'ensureGitRepo' && !['init', 'adopt'].includes(data.workflow)) {
-      errors.push(`${label}: ensureGitRepo only applies to init/adopt`);
-    }
   }
 }
 

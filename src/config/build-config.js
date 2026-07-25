@@ -18,8 +18,7 @@ function buildProjectConfig(name, options) {
     provider,
     components: options.components || [],
     exclude: options.exclude || [],
-    custom: [],
-    addons: {}
+    custom: []
   };
 }
 

@@ -21,8 +21,7 @@ test('normalizes a project config with preset, provider, components, and custom 
     provider: { name: 'local' },
     components: ['local/logs'],
     exclude: [],
-    custom: ['/runtime/'],
-    addons: {}
+    custom: ['/runtime/']
   });
 });
 

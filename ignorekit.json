@@ -13,6 +13,5 @@
   "custom": [
     "docs/",
     "examples/"
-  ],
-  "addons": {}
+  ]
 }
