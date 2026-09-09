@@ -10,6 +10,7 @@ const { buildResolver, applyUserRootDefault } = require('./core/resolver-factory
 const { createAsk, createConfirm, isInteractive, runWithQuestions, readAllLines } = require('./cli/prompt');
 const { version: VERSION } = require('../package.json');
 const { generateGitignore } = require('./generator');
+const { checkGenerated } = require('./core/generated-check');
 const { runInitWorkflow } = require('./workflows/init');
 const { runAdoptWorkflow } = require('./workflows/adopt');
 const { runComponentCreate } = require('./workflows/component');
@@ -26,7 +27,7 @@ const { listTrackedIgnoredFiles, removeCachedFiles } = require('./git');
 // --- Argument parsing ---
 
 const BOOLEAN_OPTIONS = new Set([
-  'all', 'confirm', 'git', 'dryRun', 'preview',
+  'all', 'confirm', 'git', 'dryRun', 'preview', 'check',
   'overwrite', 'overwriteConfig', 'removeCached',
   'allowNestedGit', 'verbose', 'suggestPreset'
 ]);
@@ -207,6 +208,7 @@ Arguments:
 Options:
   --workspace-root <path> Team-shared definition directory
   --output <path>        Output file path (default: .gitignore next to config)
+  --check                Check ordered rules without writing; exit 1 on drift
   --preview              Skip the "Show preview?" question, show directly
   --confirm              Skip the "Overwrite?" prompt (for CI)
   --remove-cached        Remove Git-tracked files that should be ignored
@@ -502,7 +504,10 @@ function createResolverFromOptions(options, configPath, env) {
 async function commandGenerate(args, env) {
   const { stdout, stderr, cwd } = extractStreams(env);
   const options = parseArgs(args);
-  assertAllowedOptions('generate', options, new Set(['workspaceRoot', 'output', 'preview', 'confirm', 'removeCached', 'dryRun']));
+  assertAllowedOptions('generate', options, new Set(['workspaceRoot', 'output', 'preview', 'confirm', 'removeCached', 'dryRun', 'check']));
+  if (options.check && (options.removeCached || options.dryRun || options.confirm || options.preview)) {
+    throw new Error('--check cannot be combined with --remove-cached, --dry-run, --confirm, or --preview');
+  }
   applyUserRootDefault(options);
   // Default to ./ignorekit.json in current directory when no config path
   // is provided — the most common use case after `ignorekit adopt`.
@@ -516,8 +521,10 @@ async function commandGenerate(args, env) {
     throw new Error(`Invalid config ${absoluteConfigPath}: ${err.message}`);
   }
   const resolver = createResolverFromOptions(options, absoluteConfigPath, env);
-  const content = await generateGitignore({ config, resolver, env });
+  const content = await generateGitignore({ config, resolver, env, strict: options.check });
   const outputPath = path.resolve(path.dirname(absoluteConfigPath), options.output || '.gitignore');
+
+  if (options.check) return checkGenerated(outputPath, content, stdout);
 
   if (options.dryRun) {
     stdout.write(`\n--- Preview (.gitignore) ---\n`);

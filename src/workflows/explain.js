@@ -9,6 +9,7 @@ const { parseSignificantLines } = require('../core/text');
 const { debugError } = require('../core/debug');
 const { extractStreams } = require('../core/env');
 const { ID_PAD } = require('./_format');
+const { customRuleAdvice } = require('../core/rule-advice');
 
 /**
  * Format a brief summary of component content for the table.
@@ -62,6 +63,7 @@ function printComponentDetail(componentId, resolver, options, env, resolvedCompo
   env.stdout.write(`  ${idPadded} ${countLabel.padEnd(10)} ${summary}\n`);
 
   if (options.verbose) {
+    env.stdout.write(`    Source: ${resolver.componentSource(componentId)}\n`);
     for (const line of content.split('\n')) {
       env.stdout.write(`    ${line}\n`);
     }
@@ -195,6 +197,18 @@ function runExplainWorkflow(options, env) {
     }
   }
   stdout.write('\n');
+
+  if (options.verbose) {
+    stdout.write('Definition sources (workspace > user > shipped):\n');
+    for (const id of chain || []) stdout.write(`  Preset ${id}: ${resolver.presetSource(id)}\n`);
+    const componentRules = [...resolvedComponents].flatMap(id => parseSignificantLines(resolver.readComponent(id)));
+    const advice = customRuleAdvice(config.custom, componentRules);
+    if (advice.length) {
+      stdout.write('Custom rule advice (no changes applied):\n');
+      for (const message of advice) stdout.write(`  ${message}\n`);
+    }
+    stdout.write('\n');
+  }
 
   return {
     project: config.name,

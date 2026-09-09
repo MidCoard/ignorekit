@@ -23,7 +23,7 @@ components → presets → project custom rules → generated .gitignore
 - **Presets** are project-type templates that group components together. Presets can extend other presets via a `base` field, forming an inheritance chain: `django` extends `python` extends `generic`.
 - **Custom rules** are project-specific patterns that don't fit any component.
 
-You describe *what* your project is (via a preset + components + custom rules), and ignorekit generates the `.gitignore`. When you change the config, regenerate — same config always produces the same output.
+You describe *what* your project is (via a preset + components + custom rules), and ignorekit generates the `.gitignore`. Output is reproducible when the config, IgnoreKit version, and resolved definitions are the same.
 
 ## What is a preset?
 
@@ -249,6 +249,50 @@ Shipped presets avoid duplicate rules when expanded. The default environment com
 | `IGNOREKIT_DIST_ROOT` | Overrides the shipped definition root. Intended for testing or embedded distributions. |
 | `IGNOREKIT_NONINTERACTIVE` | When set, skips every interactive prompt (preset picker, guided creation, confirmations) instead of hanging. Returns an error if a required choice can't be defaulted. Honored in CI environments automatically. |
 | `CI` | Standard CI flag. Same effect as `IGNOREKIT_NONINTERACTIVE` — avoid interactive prompts. |
+
+## Checking generated rules and sharing definitions
+
+Run `ignorekit generate --check` in CI to compare the existing output with the
+ordered rules generated from the current config and definitions. It exits 0 when
+rules match and 1 when the output is missing or different, showing the changed
+rule block. Comments and line endings are ignored; rule order and repetitions
+are preserved. Missing or unreadable components fail the check. The command
+never writes files, prompts, or changes Git's index. `--output` selects an
+alternative output; `--check` cannot be combined with write/preview flags.
+
+Use `ignorekit explain --verbose` to see the exact source path for each resolved
+component and preset. Workspace definitions override personal definitions,
+which override shipped definitions. It also offers conservative advice about
+custom-rule overlap and unanchored names such as `docs`. Advice never removes
+rules: repetitions can be intentional when exceptions occur between them.
+
+For repeatable team and CI output, pin IgnoreKit to an exact released version
+in your tooling, commit team definitions, and supply the same `--workspace-root`.
+Set `IGNOREKIT_USER_ROOT` to a controlled, empty directory to avoid personal
+overrides. Commit `ignorekit.json` and the generated `.gitignore`, then run the
+check with those same inputs. A version pin alone does not pin personal or
+workspace definitions.
+
+The VS Code component preserves `extensions.json`, `settings.json`, `tasks.json`,
+`launch.json`, and `*.code-snippets` under root and nested `.vscode/` directories.
+Local VS Code state remains ignored at every depth. Additional shared files
+can be retained with custom negations. For files inside an ignored subdirectory,
+unignore the parent directory first. Project-specific rules are emitted last.
+
+Mixed-language projects can opt into narrower components:
+
+| Component | Rules covered |
+|---|---|
+| `local/python-environments` | Python virtual environment directories |
+| `testing/python-cache` | tox, nox, pytest, and mypy caches |
+| `testing/coverage` | `coverage/`, `.nyc_output/`, `.coverage*`, and `htmlcov/` |
+
+For example, a Java/Gradle project with Python utilities can add
+`language/python`, `local/python-environments`, and `testing/python-cache`
+without ignoring generic packaging directories such as `build/` and `dist/`.
+The existing `package/pip` bundle remains compatible and already includes the
+Python environment/cache rules; choose that bundle or the narrow components
+as appropriate to avoid repeated rules. Coverage stays opt-in for Vite projects.
 
 ## Development
 

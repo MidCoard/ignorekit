@@ -133,6 +133,12 @@ function createDefinitionResolver(options = {}) {
   }
 
   return {
+    componentSource(id) {
+      return findDefinition('components', id, '.gitignore').filePath;
+    },
+    presetSource(id) {
+      return findDefinition('presets', id, '.json').filePath;
+    },
     readComponent(id) {
       const { content } = findDefinition('components', id, '.gitignore');
       return content;

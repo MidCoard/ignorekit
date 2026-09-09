@@ -23,7 +23,7 @@ const { version: VERSION } = require('../package.json');
  *   extractStreams at the caller's boundary is recommended so that every function
  *   in the chain has a consistent safety net.
  */
-async function generateGitignore({ config, resolver, env }) {
+async function generateGitignore({ config, resolver, env, strict = false }) {
   const { stderr } = extractStreams(env);
   const normalized = config;
   const presetComponents = normalized.preset
@@ -48,6 +48,7 @@ async function generateGitignore({ config, resolver, env }) {
       resolvedIds.push(componentId);
       resolvedContent.set(componentId, text);
     } catch (err) {
+      if (strict) throw err;
       debugError(err, 'generator.readComponent', env);
     }
   }

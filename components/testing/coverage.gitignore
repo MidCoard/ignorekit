@@ -1,0 +1,6 @@
+# Test coverage output
+coverage/
+.nyc_output/
+.coverage
+.coverage.*
+htmlcov/

@@ -62,8 +62,12 @@ test('editor components hide local workspace state from public repositories', ()
   assert.equal(jetbrains.some(rule => rule.startsWith('!.idea/')), false);
 
   const vscode = componentRules('editor/vscode');
-  assert.ok(vscode.includes('.vscode/'));
-  assert.equal(vscode.some(rule => rule.startsWith('!.vscode/')), false);
+  assert.ok(vscode.includes('**/.vscode/*'));
+  assert.equal(vscode.includes('.vscode/'), false);
+  assert.deepEqual(vscode.filter(rule => rule.startsWith('!**/.vscode/')), [
+    '!**/.vscode/extensions.json', '!**/.vscode/settings.json', '!**/.vscode/tasks.json',
+    '!**/.vscode/launch.json', '!**/.vscode/*.code-snippets'
+  ]);
 });
 
 test('scientific artifacts do not hide a generic dvc source directory', () => {

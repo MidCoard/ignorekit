@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-09-10
+
+### Added
+
+- `generate --check` compares ordered ignore rules without writing files or
+  changing Git's index, reports a rule diff, and fails on drift or unresolved
+  components. Comments and line endings do not cause drift.
+- `explain --verbose` shows resolved definition paths and conservative advice
+  about custom-rule overlap and scope.
+- Optional `local/python-environments`, `testing/python-cache`, and
+  `testing/coverage` components for mixed-language projects.
+- Documentation for reproducible generation with pinned tooling and controlled
+  personal/workspace definitions.
+
+### Fixed
+
+- VS Code rules preserve shared settings, tasks, launch configurations,
+  extension recommendations, and code snippets in root and nested `.vscode/`
+  directories while continuing to ignore other workspace state.
+
+### Migration
+
+- Existing custom rules are not rewritten automatically. Projects that exclude
+  `editor/vscode` can review replacing their custom editor rules with the updated
+  component. Regeneration makes the shared files above available for tracking.
+- Python environment and coverage components have broader scope than individual
+  project paths. Review the generated rules before replacing narrow custom rules.
+- The existing `package/pip` component is unchanged.
+
 ## [1.0.0] - 2026-07-24
 
 First stable release.
