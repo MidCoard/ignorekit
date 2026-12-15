@@ -2,12 +2,11 @@
 
 const fs = require('fs');
 const path = require('path');
-const { readJson } = require('./core/json');
 const { DIST_ROOT } = require('./core/path');
-const { normalizeProjectConfig } = require('./config/project-config');
+const { readProjectConfig } = require('./config/project-config');
 const { resolvePresetChain } = require('./definitions/resolver');
 const { buildResolver, applyUserRootDefault } = require('./core/resolver-factory');
-const { createAsk, createConfirm, isInteractive, runWithQuestions, readAllLines } = require('./cli/prompt');
+const { createAsk, createConfirm, previewGitignore, runWithQuestions } = require('./cli/prompt');
 const { version: VERSION } = require('../package.json');
 const { generateGitignore } = require('./generator');
 const { checkGenerated } = require('./core/generated-check');
@@ -18,7 +17,8 @@ const { runPresetCreate } = require('./workflows/preset');
 const { runComponentRemove, runPresetRemove } = require('./workflows/remove');
 const { promptComponentCreation, promptPresetCreation } = require('./interactive/create');
 const { runExplainWorkflow } = require('./workflows/explain');
-const { runAnalyzeWorkflow, analyzeGitignore, tryAnalyzeGitignore } = require('./workflows/analyze');
+const { runAnalyzeWorkflow, scoreAllPresets, tryAnalyzeGitignore } = require('./workflows/analyze');
+const { suggestSimilar } = require('./core/suggest');
 const { debugError } = require('./core/debug');
 const { extractStreams } = require('./core/env');
 const { parseSignificantLines } = require('./core/text');
@@ -27,7 +27,7 @@ const { listTrackedIgnoredFiles, removeCachedFiles } = require('./git');
 // --- Argument parsing ---
 
 const BOOLEAN_OPTIONS = new Set([
-  'all', 'confirm', 'git', 'dryRun', 'preview', 'check',
+  'all', 'confirm', 'git', 'dryRun', 'preview', 'check', 'diff',
   'overwrite', 'overwriteConfig', 'removeCached',
   'allowNestedGit', 'verbose', 'suggestPreset'
 ]);
@@ -54,10 +54,18 @@ const REMOVED_OPTIONS = {
   generate: 'Adopt always writes after confirmation — the flag is no longer needed'
 };
 
-function parseArgs(args) {
+function parseArgs(args, command, allowed) {
+  const help = command && `Run 'ignorekit help ${command.split(' ')[0]}' for usage.`;
   const options = { _: [] };
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
+    if (arg === '--') {
+      options._.push(...args.slice(index + 1));
+      break;
+    }
+    if (command && /^-[^-]/.test(arg)) {
+      throw new Error(`Unknown option ${arg}. ${help}`);
+    }
     if (!arg.startsWith('--')) {
       options._.push(arg);
       continue;
@@ -75,8 +83,13 @@ function parseArgs(args) {
       throw new Error(`Option ${arg} is missing a flag name.`);
     }
     const key = body.replace(/-([a-z])/g, (_, char) => char.toUpperCase());
-    if (key in REMOVED_OPTIONS) {
+    if (Object.hasOwn(REMOVED_OPTIONS, key)) {
       throw new Error(`Option --${body} is no longer supported. ${REMOVED_OPTIONS[key]}.`);
+    }
+    if (allowed && !allowed.includes(key)) {
+      const suggestion = suggestSimilar(body, allowed.map(optionName), 2);
+      const hint = suggestion ? ` Did you mean --${suggestion}?` : '';
+      throw new Error(`Option --${body} is not supported by ignorekit ${command}.${hint} ${help}`);
     }
     if (BOOLEAN_OPTIONS.has(key)) {
       // Boolean flags must not silently accept `--yes=false` style values —
@@ -89,28 +102,24 @@ function parseArgs(args) {
       options[key] = true;
       continue;
     }
-    if (inlineValue !== null) {
-      if (key in REPEATABLE_OPTIONS) {
-        const prop = REPEATABLE_OPTIONS[key];
-        if (!options[prop]) options[prop] = [];
-        options[prop].push(inlineValue);
-      } else {
-        options[key] = inlineValue;
-      }
-      continue;
+    const value = inlineValue ?? args[index + 1];
+    if (!value || (inlineValue === null && value.startsWith('--'))) {
+      throw new Error(`Option --${body} requires a value.`);
     }
-    const value = args[index + 1];
-    if (!value || value.startsWith('--')) {
-      throw new Error(`Option ${arg} requires a value.`);
-    }
-    if (key in REPEATABLE_OPTIONS) {
+    if (inlineValue === null) index++;
+    if (Object.hasOwn(REPEATABLE_OPTIONS, key)) {
       const prop = REPEATABLE_OPTIONS[key];
       if (!options[prop]) options[prop] = [];
       options[prop].push(value);
     } else {
       options[key] = value;
     }
-    index += 1;
+  }
+  if (command && options._.length > 1) {
+    throw new Error(`Unexpected argument "${options._[1]}" for ignorekit ${command}. ${help}`);
+  }
+  if (options.diff && (options.preview || options.dryRun || options.confirm || options.removeCached || options.overwriteConfig || options.check)) {
+    throw new Error(`--diff cannot be combined with write, preview, or check flags. ${help}`);
   }
   return options;
 }
@@ -119,39 +128,41 @@ function optionName(key) {
   return key.replace(/[A-Z]/g, char => `-${char.toLowerCase()}`);
 }
 
-function assertAllowedOptions(command, options, allowed) {
-  for (const key of Object.keys(options)) {
-    if (key === '_' || key === 'userRoot' || key === '_userRootExplicit') continue;
-    if (!allowed.has(key)) {
-      throw new Error(`Option --${optionName(key)} is not supported by ignorekit ${command}. Run 'ignorekit help ${command}' for usage.`);
-    }
-  }
-}
-
 // --- Help system ---
 
+const COMMANDS = ['init', 'adopt', 'generate', 'explain', 'analyze', 'search', 'list', 'create', 'remove'];
+
 function printGeneralHelp(stdout) {
-  stdout.write(`ignorekit - composable .gitignore generator
+  stdout.write(`ignorekit v${VERSION} · Build .gitignore files from reusable rules
 
 Usage:
   ignorekit <command> [options]
 
-Commands:
-  list        List available components, presets
-  generate    Generate .gitignore from a project config
-  explain     Explain what an ignorekit.json config produces
-  analyze     Analyze a .gitignore against known components
-  search      Find components containing a rule pattern
-  init        Initialize a new project with config and .gitignore
-  adopt       Adopt an existing project into ignorekit
-  create      Create a component or preset definition
-  remove      Remove a user-defined component or preset
+Project setup:
+  init        Start a project with a preset
+  adopt       Import rules from an existing .gitignore
+  generate    Rebuild .gitignore or verify it with --check
+
+Inspection:
+  explain     Show where your project's rules come from
+  analyze     Match a .gitignore to components and presets
+  search      Find components by rule text
+  list        Browse available presets and components
+
+Definitions:
+  create      Save a reusable component or preset
+  remove      Delete a personal or workspace definition
+
+Try it:
+  ignorekit init --preset node --dry-run
+  ignorekit adopt --diff
+  ignorekit generate --check
 
 Options:
-  --version   Print version and exit
-  --help      Show help (use --help <command> for details)
+  -h, --help      Show help for the CLI or a command
+  -v, --version   Print the installed version
 
-Run 'ignorekit help <command>' for detailed usage.
+Run 'ignorekit help <command>' for examples and options.
 `);
 }
 
@@ -160,7 +171,7 @@ function printCommandHelp(command, stdout) {
     list: `ignorekit list - List available definitions
 
 Usage:
-  ignorekit list [components|presets]
+  ignorekit list [components|presets] [options]
 
 Arguments:
   target    What to list: components, presets (default: both)
@@ -184,12 +195,9 @@ Arguments:
 Options:
   --workspace-root <path> Team-shared definition directory
 
-Searches all component rules for the given pattern. Useful for finding
-which component covers a specific rule, or discovering components you
-may want to add to your project.
-
-The search is case-insensitive and matches against the rule text, so
-"*.log" will match "npm-debug.log*" and "*.log.lck".
+Search uses case-insensitive substring matching. Quote patterns so your
+shell passes them through unchanged. For example, "*.log" matches the
+literal text in "*.log.lck". Use ".log" to also find "npm-debug.log*".
 
 Examples:
   ignorekit search .DS_Store
@@ -207,19 +215,21 @@ Arguments:
 
 Options:
   --workspace-root <path> Team-shared definition directory
-  --output <path>        Output file path (default: .gitignore next to config)
-  --check                Check ordered rules without writing; exit 1 on drift
-  --preview              Skip the "Show preview?" question, show directly
-  --confirm              Skip the "Overwrite?" prompt (for CI)
+  --output <path>        Path relative to the config directory (default: .gitignore)
+  --diff                 Show rule changes without writing (exit 0 on drift)
+  --check                Check ordered rules without writing (exit 1 on drift)
+  --preview              Show the preview and continue to the write step
+  --confirm              Skip the overwrite question
   --remove-cached        Remove Git-tracked files that should be ignored
   --dry-run              Preview only, don't write or remove files
 
-The generate command reads the config and produces a .gitignore.
-When run with no arguments, it reads ./ignorekit.json in the current directory.
+Use --dry-run to inspect the generated file without writing it. In a
+terminal, generate offers a preview and asks before replacing a file.
+In non-interactive mode, generate writes without prompting.
 
-If --preview is not passed, generate asks whether to show the preview.
-When a .gitignore already exists, generate asks for confirmation before
-overwriting. Pass --confirm to skip the prompt (useful in CI).
+Use --check in CI. It compares ordered rules, ignoring comments and
+line endings. It exits 0 on a match and 1 on drift, missing output or
+errors. Only --output and --workspace-root can accompany --check.
 
 With --remove-cached, files that are tracked by Git but now ignored by
 the new .gitignore are removed from the Git index. Add --dry-run to
@@ -227,7 +237,8 @@ preview the generated file without writing it or inspecting Git's index.
 
 Examples:
   ignorekit generate
-  ignorekit generate ./ignorekit.json
+  ignorekit generate --diff
+  ignorekit generate --check
   ignorekit generate ./ignorekit.json --output ./generated.gitignore
   ignorekit generate --confirm --remove-cached
   ignorekit generate --remove-cached --dry-run
@@ -246,7 +257,7 @@ Options:
   --exclude <id>         Exclude a component from the chosen preset (repeatable)
   --git                  Run git init in the project directory
   --overwrite            Replace existing ignorekit.json and .gitignore
-  --preview              Skip the "Show preview?" question, show directly
+  --preview              Show the preview and continue to the write step
   --dry-run              Preview config and .gitignore without writing or initializing Git
   --workspace-root <path> Team-shared definition directory
   --allow-nested-git     Allow initializing a nested Git repo
@@ -254,7 +265,7 @@ Options:
 Creates an ignorekit.json config and generates a .gitignore.
 If --preview is not passed, init asks whether to show the generated
 .gitignore preview. If --preset is omitted, an interactive picker
-will suggest presets based on any existing .gitignore in the project.
+uses project manifests and any existing .gitignore to suggest a preset.
 
 Examples:
   ignorekit init                          # interactive: pick preset, use current dir
@@ -273,23 +284,27 @@ Options:
   --preset <name>        Preset to use (if omitted, shows interactive picker)
   --component <id>       Add a component alongside the chosen preset (repeatable)
   --exclude <id>         Exclude a component from the chosen preset (repeatable)
+  --diff                 Show the adoption plan and rule changes without writing
   --overwrite-config     Skip the "Overwrite config?" question, overwrite directly
-  --preview              Skip the "Show preview?" question, show directly
-  --confirm              Skip the "Overwrite .gitignore?" prompt (for CI)
+  --preview              Show the preview and continue to the write step
+  --confirm              Skip the .gitignore overwrite question
   --remove-cached        Remove Git-tracked files that should be ignored
   --dry-run              Preview only, don't write or remove files
   --workspace-root <path> Team-shared definition directory
 
-If --preset is omitted, analyzes any existing .gitignore and suggests
-the best-matching preset interactively.
+Without --preset, IgnoreKit looks for a matching preset using project
+manifests and existing rules. Only exact matches are preselected as extras.
 
-Interactive flow: analyze → pick preset → pick extras →
-(overwrite-config?) → (preview?) → (overwrite .gitignore?) → write.
+Use --diff for a read-only comparison with automatic defaults. Use
+--dry-run to inspect both files in full. Adoption saves the config first.
+Declining the .gitignore overwrite keeps the config.
+In non-interactive mode, an existing config requires --overwrite-config.
 
 Examples:
   ignorekit adopt                           # fully interactive
   ignorekit adopt --preset java-gradle      # interactive with preset chosen
-  ignorekit adopt ./project --preset vite
+  ignorekit adopt ./project --diff
+  ignorekit adopt ./project --preset vite --dry-run
 `,
     create: `ignorekit create - Create reusable definitions
 
@@ -310,7 +325,7 @@ Component options:
   --workspace-root <path> Team-shared definition directory (write target when --output-root is omitted)
 
   The positional name can include a category prefix using slash syntax:
-  "local/runtime" is equivalent to --category local --name runtime.
+  "local/runtime" is equivalent to "runtime --category local".
   When both the slash syntax and --category are provided, --category wins.
 
   When --from is used, the source .gitignore is analyzed against known
@@ -338,7 +353,7 @@ Usage:
   ignorekit remove preset <id> [options]
 
 Arguments:
-  id         Definition ID (e.g. language/kotlin-canceled, my-preset)
+  id         Definition ID (e.g. local/runtime, my-preset)
 
 Options:
   --workspace-root <path> Team-shared definition directory
@@ -350,7 +365,7 @@ Options:
   Shipped (dist-layer) definitions cannot be deleted.
 
 Examples:
-  ignorekit remove component language/kotlin-canceled
+  ignorekit remove component local/runtime
   ignorekit remove preset my-old-preset --confirm
 `,
     explain: `ignorekit explain - Explain what an ignorekit.json config produces
@@ -362,11 +377,11 @@ Arguments:
   config    Path to ignorekit.json (default: ./ignorekit.json)
 
 Options:
-  --verbose               Show full component content (not just summary)
+  --verbose               Show rules, definition paths and custom rule advice
   --workspace-root <path> Team-shared definition directory
 
 Shows which components the preset brings, what each component contributes,
-and what custom rules are project-specific. Like MySQL EXPLAIN for gitignore.
+and which custom rules apply to this project.
 
 Examples:
   ignorekit explain
@@ -381,7 +396,7 @@ Arguments:
   gitignore-path    Path to the .gitignore file to analyze (default: ./.gitignore)
 
 Options:
-  --suggest-preset       Suggest the best-matching preset
+  --suggest-preset       Recommend a preset, even before .gitignore exists
   --workspace-root <path> Team-shared definition directory
 
 Matches lines in the .gitignore against known components, identifies
@@ -389,11 +404,11 @@ what is covered and what is custom, and optionally suggests a preset.
 
 Examples:
   ignorekit analyze
-  ignorekit analyze ./.gitignore --suggest-preset
+  ignorekit analyze --suggest-preset
 `
   };
 
-  const text = helps[command];
+  const text = Object.hasOwn(helps, command) ? helps[command] : null;
   if (text) {
     stdout.write(text);
   } else {
@@ -406,8 +421,7 @@ Examples:
 // --- List command ---
 
 function commandList(args, env) {
-  const options = parseArgs(args);
-  assertAllowedOptions('list', options, new Set(['workspaceRoot']));
+  const options = parseArgs(args, 'list', ['workspaceRoot']);
   applyUserRootDefault(options);
   const target = options._[0] || 'all';
   const { stdout, stderr, cwd } = extractStreams(env);
@@ -441,7 +455,7 @@ function commandList(args, env) {
   }
 
   if (!['all', 'components', 'presets'].includes(target)) {
-    throw new Error(`Unknown list target: ${target}. Use: components, presets`);
+    throw new Error(`Unknown list target: ${target}. Try 'ignorekit list components' or 'ignorekit list presets'.`);
   }
 }
 
@@ -449,8 +463,7 @@ function commandList(args, env) {
 
 function commandSearch(args, env) {
   const { stdout, stderr, cwd } = extractStreams(env);
-  const options = parseArgs(args);
-  assertAllowedOptions('search', options, new Set(['workspaceRoot']));
+  const options = parseArgs(args, 'search', ['workspaceRoot']);
   applyUserRootDefault(options);
 
   const pattern = options._[0];
@@ -503,8 +516,7 @@ function createResolverFromOptions(options, configPath, env) {
 
 async function commandGenerate(args, env) {
   const { stdout, stderr, cwd } = extractStreams(env);
-  const options = parseArgs(args);
-  assertAllowedOptions('generate', options, new Set(['workspaceRoot', 'output', 'preview', 'confirm', 'removeCached', 'dryRun', 'check']));
+  const options = parseArgs(args, 'generate', ['workspaceRoot', 'output', 'preview', 'confirm', 'removeCached', 'dryRun', 'check', 'diff']);
   if (options.check && (options.removeCached || options.dryRun || options.confirm || options.preview)) {
     throw new Error('--check cannot be combined with --remove-cached, --dry-run, --confirm, or --preview');
   }
@@ -513,44 +525,26 @@ async function commandGenerate(args, env) {
   // is provided — the most common use case after `ignorekit adopt`.
   const configPath = options._[0] || 'ignorekit.json';
   const absoluteConfigPath = path.resolve(cwd, configPath);
-  const rawConfig = readJson(absoluteConfigPath);
-  let config;
-  try {
-    config = normalizeProjectConfig(rawConfig);
-  } catch (err) {
-    throw new Error(`Invalid config ${absoluteConfigPath}: ${err.message}`);
-  }
+  const config = readProjectConfig(absoluteConfigPath);
   const resolver = createResolverFromOptions(options, absoluteConfigPath, env);
-  const content = await generateGitignore({ config, resolver, env, strict: options.check });
+  const content = await generateGitignore({ config, resolver, env, strict: true });
   const outputPath = path.resolve(path.dirname(absoluteConfigPath), options.output || '.gitignore');
 
-  if (options.check) return checkGenerated(outputPath, content, stdout);
-
-  if (options.dryRun) {
-    stdout.write(`\n--- Preview (.gitignore) ---\n`);
-    stdout.write(content);
-    stdout.write(`--- End preview ---\n\n`);
-    stdout.write('Dry run -- no files written or Git index changes made.\n');
-    return;
+  if (options.check || options.diff) {
+    return checkGenerated(outputPath, content, stdout, { diffOnly: options.diff });
   }
 
-  // Preview: ask instead of auto-showing. When --preview is passed, show the
-  // preview directly (the flag is the explicit answer). When the flag is NOT
-  // passed, ask interactively. In non-interactive mode (no env.ask), skip the
-  // preview entirely — CI doesn't need a preview unless explicitly requested.
-  if (options.preview) {
-    stdout.write(`\n--- Preview (.gitignore) ---\n`);
-    stdout.write(content);
-    stdout.write(`--- End preview ---\n\n`);
-  } else if (env.ask) {
-    const showPreview = await env.ask('Show preview of generated .gitignore? [Y/n]: ');
-    if (!showPreview || showPreview.trim().toLowerCase() !== 'n') {
-      stdout.write(`\n--- Preview (.gitignore) ---\n`);
-      stdout.write(content);
-      stdout.write(`--- End preview ---\n\n`);
-    } else {
-      stdout.write('Preview skipped.\n');
+  if (options.output && !options.dryRun) {
+    const target = fs.statSync(outputPath, { throwIfNoEntry: false });
+    const source = fs.statSync(absoluteConfigPath);
+    if (target && source.dev === target.dev && source.ino === target.ino) {
+      throw new Error('Output would overwrite the project config. Choose a different --output path.');
     }
+  }
+  await previewGitignore(content, env, options);
+  if (options.dryRun) {
+    stdout.write('Dry run -- no files written or Git index changes made.\n');
+    return;
   }
 
   // Confirm before overwriting an existing .gitignore. Only ask when a
@@ -558,7 +552,7 @@ async function commandGenerate(args, env) {
   // --confirm skips the prompt (for CI). Non-interactive environments (no
   // env.confirm) proceed without asking.
   if (fs.existsSync(outputPath) && env.confirm && !options.confirm) {
-    const proceed = await env.confirm('Overwrite existing .gitignore? [Y/n]: ');
+    const proceed = await env.confirm(`Overwrite existing ${options.output || '.gitignore'}? [Y/n]: `);
     if (!proceed) {
       stdout.write('Cancelled — no files written.\n');
       return { exitCode: 1 };
@@ -598,35 +592,29 @@ async function pickPresetInteractive(options, env) {
   const stdin = env.stdin || process.stdin;
   const distRoot = options.distRoot || process.env.IGNOREKIT_DIST_ROOT || DIST_ROOT;
 
-  // Try to auto-detect from existing .gitignore
-  let suggestion = null;
   const projectPath = path.resolve(cwd, options.projectPath || '.');
   const gitignorePath = path.join(projectPath, '.gitignore');
-
+  const resolver = buildResolver({ options, env, projectDirHint: projectPath });
+  const automatic = options.diff || (!env.ask && (process.env.IGNOREKIT_NONINTERACTIVE || process.env.CI));
+  let best = null;
   if (fs.existsSync(gitignorePath)) {
-    stdout.write('\nFound .gitignore — analyzing for preset suggestions...\n\n');
+    if (!automatic) stdout.write('\nFound .gitignore — analyzing for preset suggestions...\n\n');
     const analysis = tryAnalyzeGitignore({
-      gitignorePath,
-      distRoot,
-      userRoot: options.userRoot,
-      workspaceRoot: options.workspaceRoot,
-      projectPath
+      gitignorePath, distRoot, userRoot: options.userRoot, workspaceRoot: options.workspaceRoot, projectPath
     }, { stdout, stderr, cwd }, 'preset-picker.analyze');
-
-    if (analysis && analysis.bestPreset && analysis.bestPreset.score > 0) {
-      suggestion = analysis.bestPreset.id;
-      const matchInfo = `${analysis.bestPreset.fullCount} of ${analysis.bestPreset.componentCount} components matched`;
-      stdout.write(`💡 Best match: ${suggestion} (${matchInfo})\n\n`);
-    } else if (analysis === null) {
-      // Surface the failure rather than silently falling back. Most common
-      // cause is a .gitignore > 1 MiB (refused by analyzeGitignore), which
-      // otherwise looks like "no suggestion available" and confuses users.
-      stderr.write(`Picking from the full preset list instead.\n`);
-    }
+    best = analysis?.bestPreset;
+  } else if (fs.existsSync(projectPath)) {
+    best = scoreAllPresets(resolver, new Map(), 0, projectPath, env).bestPreset;
   }
 
-  // List all presets for the user to pick
-  const resolver = buildResolver({ options, env, projectDirHint: projectPath });
+  const suggestion = best?.score > 0 ? best.id : null;
+  if (suggestion) {
+    const reason = best.evidence.join(', ') || (best.fullCount
+      ? `${best.fullCount} of ${best.componentCount} strong component matches`
+      : 'partial rule overlap');
+    stdout.write(`Best match: ${suggestion} (${reason})\n`);
+  }
+
   const presetIds = resolver.listPresets();
   if (presetIds.length === 0) {
     stdout.write('No presets available.\n');
@@ -640,6 +628,12 @@ async function pickPresetInteractive(options, env) {
   // refuses). Compute availability once and reuse it below.
   const hasGeneric = presetIds.includes('generic');
   const hasBlank = presetIds.includes('blank');
+  const safeDefault = suggestion || (hasGeneric ? 'generic' : null);
+  if (automatic) {
+    if (!safeDefault) stderr.write('No default preset available. Pass --preset <name> explicitly.\n');
+    else if (!suggestion) stdout.write('Using the generic preset. Pass --preset to choose another.\n');
+    return safeDefault;
+  }
   if (hasGeneric || hasBlank) {
     stdout.write('Quick options:\n');
     if (hasGeneric) {
@@ -656,24 +650,32 @@ async function pickPresetInteractive(options, env) {
   const sortedPresets = suggestion
     ? [suggestion, ...presetIds.filter(p => p !== suggestion)]
     : presetIds;
-  for (let i = 0; i < sortedPresets.length; i++) {
-    const marker = sortedPresets[i] === suggestion ? ' ← suggested' : '';
-    stdout.write(`  ${i + 1}. ${sortedPresets[i]}${marker}\n`);
+  const width = Math.min(24, sortedPresets.reduce((n, id) => Math.max(n, id.length), 0));
+  for (const [index, id] of sortedPresets.entries()) {
+    const number = String(index + 1).padStart(String(sortedPresets.length).length);
+    let detail = '';
+    try {
+      const { description } = resolver.readPreset(id);
+      if (typeof description === 'string') {
+        detail = description.replace(/\s+/g, ' ').trim().split(/(?<=\.)\s+/, 1)[0];
+      }
+    } catch (error) {
+      debugError(error, 'preset-picker.description', env);
+      detail = '(unreadable preset)';
+    }
+    const marker = id === suggestion ? '← suggested  ' : '';
+    stdout.write(`  ${number}. ${id.padEnd(width)}  ${marker}${detail}`.trimEnd() + '\n');
   }
   stdout.write('\n');
 
-  // Determine the safe default. Using `presetIds[0]` as a fallback is unsafe —
-  // it just picks whatever happens to be alphabetically first (often 'blank'
-  // or 'angular' depending on what's been added at the user layer). When there
-  // is no suggestion and no 'generic' preset available, refuse to default and
-  // require the user to pick explicitly.
-  const safeDefault = suggestion || (hasGeneric ? 'generic' : null);
+  const shortcuts = [hasGeneric && 'g', hasBlank && 'b'].filter(Boolean).join('/');
+  const choices = shortcuts ? `name, number, or ${shortcuts}` : 'name or number';
   const defaultLabel = safeDefault || '(choose one)';
   // Read user input. Route through runWithQuestions so prompt reading uses a
   // single readline lifecycle shared with the create flow.
   const answer = await runWithQuestions(
     { stdin, stdout, ask: env.ask, stderr },
-    ask => ask(`Pick a preset (name, number, or g/b) [${defaultLabel}]: `)
+    ask => ask(`Pick a preset (${choices}) [${defaultLabel}]: `)
   );
 
   if (answer === null) {
@@ -687,7 +689,7 @@ async function pickPresetInteractive(options, env) {
 
   if (answer.trim() === '') {
     if (safeDefault) return safeDefault;
-    stdout.write('No default preset available — pick one by name, number, or g/b.\n');
+    stdout.write(`No default preset available — pick one by ${choices}.\n`);
     return null;
   }
 
@@ -703,7 +705,7 @@ async function pickPresetInteractive(options, env) {
     return null;
   }
 
-  const num = parseInt(v, 10);
+  const num = /^\d+$/.test(v) ? Number(v) : NaN;
   if (Number.isInteger(num) && num >= 1 && num <= sortedPresets.length) return sortedPresets[num - 1];
 
   // Try matching by name (case-sensitive first, then case-insensitive)
@@ -814,8 +816,9 @@ async function runCli(args, env = {}) {
       return { exitCode: 0 };
     }
 
-    if (['list', 'search', 'generate', 'explain', 'analyze', 'init', 'adopt', 'create', 'remove'].includes(command) &&
-        args.slice(1).some(arg => arg === '--help' || arg === '-h')) {
+    const separator = args.indexOf('--');
+    const flags = args.slice(1, separator === -1 ? args.length : separator);
+    if (COMMANDS.includes(command) && flags.some(arg => arg === '--help' || arg === '-h')) {
       printCommandHelp(command, stdout);
       return { exitCode: 0 };
     }
@@ -834,7 +837,6 @@ async function runCli(args, env = {}) {
 
     // Generate
     if (command === 'generate') {
-      const options = applyUserRootDefault(parseArgs(args.slice(1)));
       // Route through buildCreateEnv so TTY/CI detection honors the same
       // rules as init, adopt, and create. The generate command now has a
       // preview + confirm gate matching the other write-to-disk commands.
@@ -847,8 +849,7 @@ async function runCli(args, env = {}) {
 
     // Explain
     if (command === 'explain') {
-      const options = parseArgs(args.slice(1));
-      assertAllowedOptions('explain', options, new Set(['verbose', 'workspaceRoot']));
+      const options = parseArgs(args.slice(1), 'explain', ['verbose', 'workspaceRoot']);
       applyUserRootDefault(options);
       options.configPath = options._[0] || 'ignorekit.json';
       runExplainWorkflow(options, { stdout, stderr, cwd });
@@ -857,10 +858,10 @@ async function runCli(args, env = {}) {
 
     // Analyze
     if (command === 'analyze') {
-      const options = parseArgs(args.slice(1));
-      assertAllowedOptions('analyze', options, new Set(['suggestPreset', 'workspaceRoot']));
+      const options = parseArgs(args.slice(1), 'analyze', ['suggestPreset', 'workspaceRoot']);
       applyUserRootDefault(options);
       options.gitignorePath = options._[0] || '.gitignore';
+      options.allowMissing = options.suggestPreset && !options._.length;
       // The cwd is the project root for signal detection. When the .gitignore
       // is in a subdirectory, signal detection must still scan the project root
       // (where package.json, build.gradle, etc. live), not the subdirectory.
@@ -873,8 +874,7 @@ async function runCli(args, env = {}) {
 
     // Init
     if (command === 'init') {
-      const options = parseArgs(args.slice(1));
-      assertAllowedOptions('init', options, new Set(['preset', 'components', 'exclude', 'git', 'overwrite', 'preview', 'dryRun', 'workspaceRoot', 'allowNestedGit']));
+      const options = parseArgs(args.slice(1), 'init', ['preset', 'component', 'exclude', 'git', 'overwrite', 'preview', 'dryRun', 'workspaceRoot', 'allowNestedGit']);
       applyUserRootDefault(options);
       options.projectPath = options._[0] || '.';
       if (!options.preset) {
@@ -907,8 +907,7 @@ async function runCli(args, env = {}) {
 
     // Adopt
     if (command === 'adopt') {
-      const options = parseArgs(args.slice(1));
-      assertAllowedOptions('adopt', options, new Set(['preset', 'components', 'exclude', 'overwriteConfig', 'preview', 'confirm', 'removeCached', 'dryRun', 'workspaceRoot']));
+      const options = parseArgs(args.slice(1), 'adopt', ['preset', 'component', 'exclude', 'overwriteConfig', 'preview', 'confirm', 'removeCached', 'dryRun', 'diff', 'workspaceRoot']);
       applyUserRootDefault(options);
       options.projectPath = options._[0] || '.';
       if (!options.preset) {
@@ -927,19 +926,18 @@ async function runCli(args, env = {}) {
         // user cancelled or declined overwrite
         return { exitCode: 1 };
       }
-      stdout.write(`Adopted ignorekit project at ${result.projectPath}\n`);
+      if (result.wroteGitignore) stdout.write(`Adopted ignorekit project at ${result.projectPath}\n`);
       return { exitCode: 0 };
     }
 
     // Create
     if (command === 'create') {
       const subcommand = args[1];
-      let options = parseArgs(args.slice(2));
-      if (subcommand === 'component') {
-        assertAllowedOptions('create component', options, new Set(['category', 'from', 'rules', 'outputRoot', 'overwrite', 'dryRun', 'workspaceRoot']));
-      } else if (subcommand === 'preset') {
-        assertAllowedOptions('create preset', options, new Set(['base', 'components', 'outputRoot', 'overwrite', 'dryRun', 'workspaceRoot']));
-      }
+      if (!['component', 'preset'].includes(subcommand)) throw new Error('create supports: component, preset');
+      const allowed = subcommand === 'component'
+        ? ['category', 'from', 'rule', 'outputRoot', 'overwrite', 'dryRun', 'workspaceRoot']
+        : ['base', 'component', 'outputRoot', 'overwrite', 'dryRun', 'workspaceRoot'];
+      let options = parseArgs(args.slice(2), `create ${subcommand}`, allowed);
       applyUserRootDefault(options);
       // Route through buildCreateEnv with the same explicit env construction
       // as init and adopt, so the create command gets a consistent env shape
@@ -1004,21 +1002,18 @@ async function runCli(args, env = {}) {
         if (result.dryRun) return { exitCode: 0 };
         return { exitCode: result.outputPath ? 0 : 1 };
       }
-      throw new Error('create supports: component, preset');
     }
 
     // Remove
     if (command === 'remove') {
       const subcommand = args[1];
-      const options = parseArgs(args.slice(2));
-      if (subcommand === 'component' || subcommand === 'preset') {
-        assertAllowedOptions(`remove ${subcommand}`, options, new Set(['outputRoot', 'workspaceRoot', 'confirm', 'dryRun']));
-      }
+      if (!['component', 'preset'].includes(subcommand)) throw new Error('remove supports: component, preset');
+      const options = parseArgs(args.slice(2), `remove ${subcommand}`, ['outputRoot', 'workspaceRoot', 'confirm', 'dryRun']);
       applyUserRootDefault(options);
       const removeEnv = buildRemoveEnv({ stdout, stderr, cwd, stdin: env.stdin, ask: env.ask });
       if (subcommand === 'component') {
         options.id = options._[0];
-        if (!options.id) throw new Error('Component ID is required (e.g. language/kotlin-canceled)');
+        if (!options.id) throw new Error('Component ID is required (e.g. local/runtime)');
         const result = await runComponentRemove(options, removeEnv);
         if (result.dryRun) return { exitCode: 0 };
         return { exitCode: result.removed ? 0 : 1 };
@@ -1030,10 +1025,11 @@ async function runCli(args, env = {}) {
         if (result.dryRun) return { exitCode: 0 };
         return { exitCode: result.removed ? 0 : 1 };
       }
-      throw new Error('remove supports: component, preset');
     }
 
-    throw new Error(`Unknown command: ${command}`);
+    const suggestion = suggestSimilar(command, COMMANDS, 2);
+    const hint = suggestion ? `Did you mean 'ignorekit ${suggestion}'?` : "Run 'ignorekit --help' to list commands.";
+    throw new Error(`Unknown command: ${command}. ${hint}`);
   } catch (error) {
     stderr.write(`ignorekit: ${error.message}\n`);
     return { exitCode: 1 };

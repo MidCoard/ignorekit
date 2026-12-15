@@ -9,6 +9,11 @@ const MATCH_LABEL_PAD = 22;
 // be actionable; a long tail is noise, not guidance.
 const MAX_MISSING_TO_LIST = 5;
 
+function matchStatus(comp) {
+  if (comp.classification !== 'full') return 'partial';
+  return comp.exactMatch === false ? 'strong overlap' : '✓ full';
+}
+
 /**
  * Format the "matched components" table shared by analyze/adopt/create.
  *
@@ -20,11 +25,11 @@ const MAX_MISSING_TO_LIST = 5;
 function formatMatchedComponentsTable(components, { showMissing = false } = {}) {
   let out = '';
   for (const comp of components) {
-    const status = comp.classification === 'full' ? '✓ full' : '✗ partial';
+    const status = matchStatus(comp);
     const matchLabel = `${comp.positiveMatched ?? comp.matched.length}/${comp.total} rules`;
     let line = `  ${comp.id.padEnd(ID_PAD)} ${matchLabel.padEnd(MATCH_LABEL_PAD)} ${status}`;
     if (showMissing
-      && comp.classification === 'partial'
+      && comp.exactMatch === false
       && Array.isArray(comp.unmatched)
       && comp.unmatched.length > 0) {
       // Only show positive missing rules — negation patterns (!...) are
@@ -76,6 +81,7 @@ function writeMatchedComponentsBlock(components, { stdout, label = 'Matched' } =
 }
 
 module.exports = {
+  matchStatus,
   formatMatchedComponentsTable,
   formatMatchedComponentsHeader,
   writeMatchedComponentsBlock,

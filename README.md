@@ -1,33 +1,75 @@
-# ignorekit
+# IgnoreKit
 
-A cross-platform CLI tool for building `.gitignore` files from composable components and presets. Zero runtime dependencies, Node.js >= 18.
+Build a `.gitignore` from a project preset, reusable components, and your own rules. Commit `ignorekit.json` alongside the generated file so teammates can reproduce it and CI can check for changes.
+
+Requires Node.js 18 or later. No runtime dependencies.
 
 ## Quick start
 
-```bash
-npm install -g ignorekit
+Install the CLI globally, or use `node bin/ignorekit.js` from a checkout. The `--diff` examples require IgnoreKit 1.2.0 or later.
 
-ignorekit init ./my-project --preset node --git   # new project
-ignorekit adopt --preset vite                      # existing project
-ignorekit generate                                 # rebuild .gitignore
-ignorekit search .env                              # find which component covers a rule
+```sh
+npm install -g ignorekit
 ```
+
+**Starting a project?** Create a directory with a Node.js preset and initialize Git.
+
+```sh
+ignorekit init my-app --preset node --git
+cd my-app
+```
+
+**Already have a `.gitignore`?** Run these commands in the project directory. Review the suggested preset and preview both files before adopting. This example uses Vite.
+
+```sh
+ignorekit analyze --suggest-preset
+ignorekit adopt --preset vite --diff
+ignorekit adopt --preset vite --dry-run
+ignorekit adopt --preset vite
+```
+
+**Maintaining the rules?** Edit `ignorekit.json`, then run the following from the project directory.
+
+```sh
+ignorekit explain --verbose  # Trace each rule to its source
+ignorekit generate --diff    # Review rule changes
+ignorekit generate           # Rebuild .gitignore
+ignorekit generate --check   # Verify the result without writing
+```
+
+### Choose the right preview
+
+| Goal | Command | Writes files? | Exit code when rules differ |
+|---|---|---|---|
+| Compare an existing project with a preset | `adopt --diff` | No | 0 |
+| Compare the current file with the saved config | `generate --diff` | No | 0 |
+| Read the complete proposed files | `init`, `adopt` or `generate` with `--dry-run` | No | 0 |
+| Catch drift in CI | `generate --check` | No | 1 |
+| Show the output and continue to the write step | `--preview` | Yes, if approved or non-interactive | 0 on success |
+
+Comparisons ignore comments and line endings. A missing output counts as a difference. Invalid inputs still fail. In CI or with piped input, `generate` and `adopt` can replace an existing `.gitignore` without prompting.
 
 ## How it works
 
+A **preset** bundles **components** for a project type. For example, `vite` inherits `node`, which inherits `generic`. That gives a Vite project platform and editor rules, Node.js rules, and Vite rules in that order.
+
+Add components for tools your project uses, exclude unwanted ones, and put project-specific patterns in `custom`. IgnoreKit writes custom rules last so exceptions can override earlier patterns.
+
+```json
+{
+  "version": 1,
+  "name": "web",
+  "preset": "vite",
+  "components": ["testing/coverage"],
+  "custom": ["/local-data/", "*.csv", "!sample.csv"]
+}
 ```
-components → presets → project custom rules → generated .gitignore
-```
 
-- **Components** are atomic ignore rules: `platform/windows`, `language/java`, `build/gradle`, etc.
-- **Presets** are project-type templates that group components together. Presets can extend other presets via a `base` field, forming an inheritance chain: `django` extends `python` extends `generic`.
-- **Custom rules** are project-specific patterns that don't fit any component.
+This adds coverage reports and the root `local-data/` directory to the ignore list. The final exception keeps `sample.csv` available to Git.
 
-You describe *what* your project is (via a preset + components + custom rules), and ignorekit generates the `.gitignore`. Output is reproducible when the config, IgnoreKit version, and resolved definitions are the same.
+## Presets
 
-## What is a preset?
-
-A preset is a **project type template**. It answers the question: "what kind of project is this?" Each preset bundles the components that make sense for that project type. Presets can extend other presets — a `django` preset extends `python`, which extends `generic`. The base chain is resolved automatically: `django` gets all of `python`'s components plus `generic`'s, then adds its own.
+Run `ignorekit list presets` to see the inheritance chains available in your environment. The following presets ship with IgnoreKit.
 
 | Preset | Base | Project type | Own components |
 |--------|------|-------------|----------------|
@@ -41,8 +83,9 @@ A preset is a **project type template**. It answers the question: "what kind of 
 | `nuxt` | vite | Nuxt project | framework/nuxt |
 | `sveltekit` | vite | SvelteKit project | framework/sveltekit |
 | `angular` | node | Angular project | framework/angular |
-| `java-gradle` | generic | Java + Gradle | language/java, build/gradle, editor/java-ide-metadata |
-| `java-maven` | generic | Java + Maven | language/java, build/maven, editor/java-ide-metadata |
+| `java` | generic | Java or Kotlin | language/java, editor/java-ide-metadata |
+| `java-gradle` | java | Java or Kotlin + Gradle | build/gradle |
+| `java-maven` | java | Java + Maven | build/maven |
 | `python` | generic | Python project | language/python, package/pip |
 | `python-poetry` | python | Python + Poetry | package/poetry |
 | `django` | python | Django web project | framework/django |
@@ -56,8 +99,6 @@ A preset is a **project type template**. It answers the question: "what kind of 
 | `cpp-cmake` | cpp | C++ + CMake | build/cmake |
 | `scientific` | generic | Research / ML / data analysis | domain/scientific-artifacts |
 
-Presets are **starting points**, not cages. You can always add extra components or custom rules on top.
-
 ## Commands
 
 ### `init` — Start a new project
@@ -70,7 +111,7 @@ ignorekit init ./my-app --preset node --exclude platform/windows
 ignorekit init ./my-app --preset node --dry-run
 ```
 
-If `--preset` is omitted, an interactive picker shows all presets with the best match suggested. The picker also offers two quick options: `generic` (safe default for any project) and `blank` (no components). When there's no suggestion from analysis, pressing Enter selects `generic`.
+Omit `--preset` to use the picker. IgnoreKit checks project manifests even when there is no `.gitignore`. Press Enter for the suggestion, `g` for `generic`, or `b` to start with `blank`. Without a suggestion, Enter selects `generic`.
 
 ### `adopt` — Bring an existing project into ignorekit
 
@@ -83,22 +124,26 @@ ignorekit adopt --preset java-gradle --confirm    # overwrite .gitignore without
 ignorekit adopt --preset generic --dry-run         # preview without writing
 ```
 
-Adopt analyzes your existing `.gitignore`, shows strong component matches, carries over only rules not covered by your chosen preset or extra components, and writes `.gitignore` and `ignorekit.json` after you confirm.
+Start with `ignorekit adopt --diff` for a read-only plan. It uses the suggested preset or `generic` when available, skips prompts, and shows how many rules the components cover, which patterns stay in `custom`, and what changes. Supply `--preset`, `--component`, or `--exclude` to compare another selection. If you already maintain an `ignorekit.json`, use `generate --diff` to compare against that config.
 
-**Interactive flow:** analyze → pick preset → pick extra components → review custom rules → (overwrite config?) → (preview?) → (overwrite .gitignore?) → write.
+Only extra components whose rules are all present verbatim are preselected. A similar pattern such as `*.pyc` cannot replace `*.py[cod]`. With a source sequence of `*.log`, `!release.log`, `*.log`, the last rule must stay after the exception. IgnoreKit keeps such overrides in `custom`, even when a component contains the same rule. Review new rules from the chosen preset before writing. A rule diff compares patterns and does not simulate every file Git might ignore.
 
-**Flags:** `--overwrite-config` replaces an existing config, `--preview` shows the generated `.gitignore` directly, `--confirm` skips the overwrite prompt, `--remove-cached` removes newly-ignored files from Git's index, and `--dry-run` previews both outputs without writing files.
+If the existing `.gitignore` cannot be analyzed, including files over 1 MiB, adoption stops before writing. `init`, `adopt` and `generate` also stop if a selected component is missing or unreadable. Check the component ID and the active `--workspace-root`, then try again.
+
+The config is written first. In a terminal, declining the config overwrite cancels adoption. Declining the later `.gitignore` overwrite keeps the new config and the old `.gitignore`. Use `--overwrite-config` to replace an existing config in a script. The separate `--confirm` flag skips the `.gitignore` overwrite question.
 
 ### `generate` — Build .gitignore from config
 
 ```bash
-ignorekit generate                                # reads ./ignorekit.json
-ignorekit generate ./ignorekit.json
-ignorekit generate ./ignorekit.json --output ./path/.gitignore
-ignorekit generate --confirm --remove-cached      # CI-friendly
+ignorekit generate
+ignorekit generate ./service/ignorekit.json --output .gitignore
+ignorekit generate --dry-run
+ignorekit generate --check
 ```
 
-`generate` only writes the output file by default. When a `.gitignore` already exists, it asks for confirmation before overwriting — pass `--confirm` to skip the prompt (useful in CI). `--remove-cached` is an explicit opt-in to remove already-tracked ignored files from Git's index. `--dry-run` previews the generated file without writing.
+The default input is `./ignorekit.json`. Relative output paths resolve from the config directory. In a terminal, `--confirm` skips the overwrite question. The optional `--remove-cached` flag removes tracked ignored files from Git’s index while leaving working files on disk.
+
+Use [`generate --check` in CI](#checking-generated-rules-and-sharing-definitions) to detect drift without changing files.
 
 ### `explain` — Understand your config
 
@@ -107,7 +152,7 @@ ignorekit explain ./ignorekit.json
 ignorekit explain ./ignorekit.json --verbose
 ```
 
-Shows what each component in your config contributes, grouped by inheritance level. Like `EXPLAIN` in SQL — no generation, just transparency.
+Shows each component’s rules grouped by inheritance level. Add `--verbose` for definition paths and advice on custom patterns.
 
 ### `analyze` — Reverse-engineer a .gitignore
 
@@ -116,7 +161,9 @@ ignorekit analyze ./.gitignore
 ignorekit analyze ./.gitignore --suggest-preset
 ```
 
-Matches lines against known components, shows coverage, identifies custom rules, and suggests the best preset. Standard project manifests such as `package.json`, `build.gradle`, and `pom.xml` improve suggestions without changing extracted rules.
+Coverage counts exact source lines found in known components. Individual rule matches are shown separately when the entire component is a weak match. The adoption plan uses only selected components and considers rule order, so it can keep more custom rules than the unmatched line count suggests.
+
+Run `ignorekit analyze --suggest-preset` before creating a `.gitignore` for a recommendation based on manifests such as `package.json`, `build.gradle`, or `pom.xml`. An explicitly supplied file path must exist.
 
 ### `search` — Find components by rule pattern
 
@@ -149,11 +196,11 @@ ignorekit create preset                                          # guided base a
 ignorekit create preset team-vite --base vite --component local/runtime
 ```
 
-Components use a separate category and name; `runtime` with category `local` is stored as `components/local/runtime.gitignore`. The positional name can include a category prefix using slash syntax: `local/runtime` is equivalent to `--category local --name runtime`. Guided creation lists every candidate rule or component, lets you choose a subset, then shows the final output path before it writes anything.
+IgnoreKit stores `local/runtime` in `components/local/runtime.gitignore`. You can also write the same name as `runtime --category local`. Guided creation lists every candidate rule or component, lets you choose a subset, then shows the final output path before it writes anything.
 
 Pass `--workspace-root <path>` to create definitions in a team-shared root when `--output-root` is omitted. `--dry-run` shows the planned target and content without creating a definition.
 
-**Smart extraction** is automatic when `--from <path>` is used: the source .gitignore is analyzed against known components and only the *unmatched* (custom) rules are extracted. To write literal rules, pass `--rule <pattern>` instead (skipping analysis).
+With `--from <path>`, IgnoreKit compares the source file with known components and extracts unmatched rules. To write literal rules, pass `--rule <pattern>` instead (skipping analysis).
 
 **Interactive rule selection** (no `--rule`): when a source is provided interactively, you see every rule with `[x]` / `[ ]` markers (covered rules pre-deselected), and you can toggle individual rules:
 
@@ -164,7 +211,7 @@ Rules (5, 3 selected):
   [x] 3. cache/
   [x] 4. secret.key
   [x] 5. MIGRATION.md
-Toggle rules (e.g. 3, 1-3, all, none) [done]: 
+Toggle rules (e.g. 3, 1-3, all, none) [done]:
 ```
 
 Type a number to toggle, `1-3` to toggle a range, `all` / `none`, or `done` to confirm.
@@ -199,7 +246,7 @@ Projects use `ignorekit.json`:
 
 - `preset` — base project type template (resolves the full inheritance chain)
 - `components` — extra components on top of the preset
-- `exclude` — components from the preset chain to omit (e.g., `platform/windows` on a Windows-only team)
+- `exclude` — components from the preset chain to omit (e.g., `platform/windows` on a macOS-only team)
 - `custom` — project-specific patterns (always the last section in the generated file)
 
 ## 3-layer definition system
@@ -212,7 +259,7 @@ Definitions live in three layers, resolved from lowest to highest priority:
 | **User** | `~/.ignorekit` | Personal overrides and custom definitions |
 | **Workspace** | `--workspace-root <path>` | Team-shared definitions |
 
-Higher layers override lower ones — a user-layer `language/java` replaces the shipped one. All layers are searched automatically; no extra flags needed to pick up user or workspace definitions.
+Higher layers override lower ones — a user-layer `language/java` replaces the shipped one. IgnoreKit loads personal definitions automatically. Pass `--workspace-root` on each command that needs team definitions.
 
 ## Components
 
@@ -224,9 +271,9 @@ Higher layers override lower ones — a user-layer `language/java` replaces the 
 | Build | `build/gradle`, `build/maven`, `build/cmake` |
 | Package | `package/pip`, `package/poetry`, `package/pnpm`, `package/yarn` |
 | Framework | `framework/vite`, `framework/next`, `framework/nuxt`, `framework/angular`, `framework/sveltekit`, `framework/django`, `framework/flask` |
-| Testing | `testing/browser-e2e` |
+| Testing | `testing/browser-e2e`, `testing/coverage`, `testing/python-cache` |
 | Domain | `domain/scientific-artifacts` |
-| Local | `local/env-secrets`, `local/logs`, `local/assistant-artifacts` |
+| Local | `local/env-secrets`, `local/logs`, `local/assistant-artifacts`, `local/python-environments` |
 | AI tools | `local/ai-claude`, `local/ai-gemini`, `local/ai-codex`, `local/ai-codegraph` |
 
 Shipped definitions target public repositories: local editor workspaces, AI tool state, secrets, and machine-specific files are ignored by default. Projects that intentionally publish tool configuration can add explicit negation rules or omit the corresponding component. AI tool components remain opt-in.
@@ -237,8 +284,9 @@ Shipped presets avoid duplicate rules when expanded. The default environment com
 
 | Flag | Effect |
 |------|--------|
-| `--version` | Print version and exit |
-| `--help` | Show help; `ignorekit <command> --help` for command details |
+| `-v`, `--version` | Print version and exit |
+| `-h`, `--help` | Run `ignorekit <command> --help` for examples and options |
+| `--` | End option parsing, for example `ignorekit search -- --help` |
 
 ## Environment variables
 
@@ -254,11 +302,12 @@ Shipped presets avoid duplicate rules when expanded. The default environment com
 
 Run `ignorekit generate --check` in CI to compare the existing output with the
 ordered rules generated from the current config and definitions. It exits 0 when
-rules match and 1 when the output is missing or different, showing the changed
-rule block. Comments and line endings are ignored; rule order and repetitions
-are preserved. Missing or unreadable components fail the check. The command
+rules match and 1 when the output is missing or different, showing groups of changed
+rules. Each group gives the starting rule number in the current and generated
+files. Comments and blank lines do not count toward those numbers. The check
+ignores line endings and preserves rule order and repetitions. Missing or unreadable components fail the check. The command
 never writes files, prompts, or changes Git's index. `--output` selects an
-alternative output; `--check` cannot be combined with write/preview flags.
+alternative output. The only other option allowed with `--check` is `--workspace-root`.
 
 Use `ignorekit explain --verbose` to see the exact source path for each resolved
 component and preset. Workspace definitions override personal definitions,
@@ -291,16 +340,18 @@ For example, a Java/Gradle project with Python utilities can add
 `language/python`, `local/python-environments`, and `testing/python-cache`
 without ignoring generic packaging directories such as `build/` and `dist/`.
 The existing `package/pip` bundle remains compatible and already includes the
-Python environment/cache rules; choose that bundle or the narrow components
+Python environment and cache rules. Choose that bundle or the narrow components
 as appropriate to avoid repeated rules. Coverage stays opt-in for Vite projects.
 
 ## Development
 
 ```bash
-npm run test:unit         # run unit tests
-npm run validate:situations  # validate situation files
+npm run test:unit           # run tests, including workflow examples
+npm run validate:situations # validate fixtures and shipped definitions
 npm test                  # both
 ```
+
+Workflow examples live in `test/fixtures/situations/`. Tests run each example in a temporary project and check the generated rules. The validator also reads local `examples/situations/` files when present.
 
 ## Changelog
 

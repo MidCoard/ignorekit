@@ -11,6 +11,8 @@
   ],
   "exclude": [],
   "custom": [
+    ".pnp",
+    ".pnp.js",
     "docs/",
     "examples/"
   ]

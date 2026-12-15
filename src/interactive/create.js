@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { USER_ROOT, DIST_ROOT } = require('../core/path');
-const { ID_PAD } = require('../workflows/_format');
+const { ID_PAD, matchStatus } = require('../workflows/_format');
 const { parseSignificantLines, normalizePattern } = require('../core/text');
 const { buildResolver } = require('../core/resolver-factory');
 const { extractStreams } = require('../core/env');
@@ -379,7 +379,7 @@ async function pickExtraComponents(lostComponents, env) {
   // Pre-select full matches (safe — all rules already present in .gitignore)
   const fullMatchIndices = [];
   for (let i = 0; i < lostComponents.length; i++) {
-    if (lostComponents[i].classification === 'full') {
+    if (lostComponents[i].classification === 'full' && lostComponents[i].exactMatch !== false) {
       fullMatchIndices.push(i);
     }
   }
@@ -393,9 +393,9 @@ async function pickExtraComponents(lostComponents, env) {
   stdout.write('\n');
   for (let i = 0; i < lostComponents.length; i++) {
     const comp = lostComponents[i];
-    const status = comp.classification === 'full' ? '✓ full' : '✗ partial';
-    const selected = comp.classification === 'full' ? ' [x]' : ' [ ]';
-    stdout.write(`  ${i + 1}. ${comp.id.padEnd(ID_PAD)} ${status} (${comp.matched.length}/${comp.total} rules)${selected}\n`);
+    const status = matchStatus(comp);
+    const selected = fullMatchIndices.includes(i) ? ' [x]' : ' [ ]';
+    stdout.write(`  ${i + 1}. ${comp.id.padEnd(ID_PAD)} ${status} (${comp.positiveMatched ?? comp.matched.length}/${comp.total} rules)${selected}\n`);
   }
 
   // Build default label (e.g. "1-2" for the first two full matches)

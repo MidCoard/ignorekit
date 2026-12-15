@@ -182,8 +182,8 @@ test('adopt asks to overwrite config when it exists without --overwrite-config',
     workspace.writeText('project/.gitignore', 'old-rule\n');
     const originalGitignoreBytes = fs.readFileSync(workspace.path('project/.gitignore'), 'utf8');
 
-    // User declines the overwrite question
-    const answers = ['n'];
+    // The full word must decline just like the single-letter shortcut.
+    const answers = [' No '];
     let answerIndex = 0;
     const result = await runCli([
       'adopt',
@@ -702,68 +702,34 @@ test('adopt carries forward rules from extra components that have zero overlap w
   }
 });
 
-// --- #8 (P1): analysis failure must warn about custom rules being lost ---
-
-test('adopt warns when analysis fails and .gitignore exists', async () => {
+test('adopt refuses to replace an oversized .gitignore even with overwrite flags', async t => {
   const workspace = createTempWorkspace();
-  try {
-    workspace.writeText('dist/components/local/logs.gitignore', 'logs/\n');
-    workspace.writeJson('dist/presets/demo.json', { name: 'demo', components: ['local/logs'] });
-    // Create a .gitignore larger than the 1 MiB guard to trigger analysis failure
-    const padding = '\n'.repeat(2 * 1024 * 1024);
-    workspace.writeText('project/.gitignore', 'logs/\ncustom-rule/\n' + padding);
-
-    const errors = [];
-    const result = await runCli([
-      'adopt', workspace.path('project'), '--preset', 'demo'
-    ], {
-      envVars: { IGNOREKIT_DIST_ROOT: workspace.path('dist') },
-      stdout: { write: () => {} },
-      stderr: { write: (text) => errors.push(String(text)) },
-      cwd: workspace.root
-    });
-
-    assert.equal(result.exitCode, 0, `expected exit 0; stderr: ${errors.join('')}`);
-    // Must warn that custom rules will not be carried forward
-    assert.match(errors.join(''), /custom rules will NOT be carried forward/i,
-      'should warn about custom rules being lost when analysis fails');
-  } finally {
-    workspace.cleanup();
-  }
+  t.after(() => workspace.cleanup());
+  const original = 'custom-rule/\n' + '\n'.repeat(1024 * 1024);
+  workspace.writeText('project/.gitignore', original);
+  workspace.writeText('project/ignorekit.json', '{"name":"keep"}\n');
+  let errors = '';
+  const result = await runCli(['adopt', 'project', '--preset', 'blank', '--confirm', '--overwrite-config'], {
+    cwd: workspace.root,
+    stdout: { write() {} },
+    stderr: { write: text => { errors += text; } }
+  });
+  assert.equal(result.exitCode, 1);
+  assert.match(errors, /too large.*stopped before writing/);
+  assert.equal(workspace.readText('project/.gitignore'), original);
+  assert.equal(workspace.readText('project/ignorekit.json'), '{"name":"keep"}\n');
 });
 
-// --- #2 (P1): adopt must guard analyzeGitignore against oversized files ---
-
-test('adopt degrades gracefully when .gitignore is too large to analyze', async () => {
+test('adopt fails before creating config when the input cannot be read as a file', async t => {
   const workspace = createTempWorkspace();
-  try {
-    workspace.writeText('dist/components/local/logs.gitignore', 'logs/\n');
-    workspace.writeJson('dist/presets/demo.json', { name: 'demo', components: ['local/logs'] });
-    // Create a .gitignore larger than the 1 MiB guard.
-    const padding = '\n'.repeat(2 * 1024 * 1024);
-    workspace.writeText('project/.gitignore', 'logs/\n' + padding);
-
-    const errors = [];
-    const result = await runCli([
-      'adopt', workspace.path('project'), '--preset', 'demo'
-    ], {
-      envVars: { IGNOREKIT_DIST_ROOT: workspace.path('dist') },
-      stdout: { write: () => {} },
-      stderr: { write: (text) => errors.push(String(text)) },
-      cwd: workspace.root
-    });
-
-    // Must not crash — adopt should proceed without analysis.
-    assert.equal(result.exitCode, 0, `expected exit 0; stderr: ${errors.join('')}`);
-    // A warning about the analysis failure should appear on stderr.
-    assert.match(errors.join(''), /too large|Could not analyze/,
-      'should warn about analysis failure on stderr');
-    // Config and .gitignore must still be written.
-    assert.ok(fs.existsSync(workspace.path('project/ignorekit.json')),
-      'config must be written even when analysis fails');
-  } finally {
-    workspace.cleanup();
-  }
+  t.after(() => workspace.cleanup());
+  fs.mkdirSync(workspace.path('project/.gitignore'), { recursive: true });
+  const result = await runCli(['adopt', 'project', '--preset', 'blank'], {
+    cwd: workspace.root, stdout: { write() {} }, stderr: { write() {} }
+  });
+  assert.equal(result.exitCode, 1);
+  assert.ok(!fs.existsSync(workspace.path('project/ignorekit.json')));
+  assert.ok(fs.statSync(workspace.path('project/.gitignore')).isDirectory());
 });
 
 test('adopt writes config and .gitignore', async () => {

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "init-vite",
+  "workflow": "init",
+  "command": "ignorekit init web --preset vite --component testing/coverage",
+  "config": {
+    "version": 1,
+    "name": "web",
+    "preset": "vite",
+    "components": ["testing/coverage"]
+  },
+  "generation": { "enabled": true, "output": ".gitignore" },
+  "expected": { "writes": ["ignorekit.json", ".gitignore"], "rules": ["node_modules/", "coverage/"] }
+}

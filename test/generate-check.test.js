@@ -3,6 +3,7 @@
 const assert = require('assert/strict');
 const fs = require('fs');
 const test = require('node:test');
+const { checkGenerated } = require('../src/core/generated-check');
 const { runCli } = require('../src/cli');
 const { createTempWorkspace } = require('./helpers/temp-workspace');
 
@@ -45,4 +46,31 @@ test('generate --check detects ordered drift and missing output without promptin
   } finally {
     workspace.cleanup();
   }
+});
+
+test('check groups distant changes without reprinting unchanged rules', t => {
+  const workspace = createTempWorkspace();
+  t.after(() => workspace.cleanup());
+  const target = workspace.writeText('.gitignore', 'first\nold\nshared\nlast\n');
+  let output = '';
+  const result = checkGenerated(target, 'first\nnew\nextra\nshared\nlast\nlast\n', {
+    write: value => { output += value; }
+  });
+  assert.equal(result.exitCode, 1);
+  assert.match(output, /current rule 2, generated rule 2 @@\n- old\n\+ new\n\+ extra/);
+  assert.match(output, /current rule 4, generated rule 5 @@\n\+ last/);
+  assert.doesNotMatch(output, /shared|first/);
+});
+
+test('check falls back to a single block for large replacements', t => {
+  const workspace = createTempWorkspace();
+  t.after(() => workspace.cleanup());
+  const target = workspace.writeText('.gitignore', 'old\n'.repeat(1024));
+  let output = '';
+  const result = checkGenerated(target, 'new\n'.repeat(1024), {
+    write: value => { output += value; }
+  });
+  assert.equal(result.exitCode, 1);
+  assert.equal(output.match(/^- old$/gm).length, 1024);
+  assert.equal(output.match(/^\+ new$/gm).length, 1024);
 });

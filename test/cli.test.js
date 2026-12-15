@@ -1069,7 +1069,7 @@ test('init without --preset passes env.cwd to pickPresetInteractive for .gitigno
       stdout: { write: text => output.push(String(text)) },
       stderr: { write: () => {} },
       cwd: workspace.root,
-      ask: async () => 'demo'
+      ask: async prompt => prompt.startsWith('Pick a preset') ? 'demo' : 'yes'
     });
 
     assert.equal(result.exitCode, 0, 'init should succeed when cwd is passed to picker');
@@ -1482,4 +1482,60 @@ test('search --help shows usage', async () => {
   const output = writes.join('');
   assert.match(output, /search/);
   assert.match(output, /pattern/);
+});
+
+test('CLI suggests corrections and rejects ambiguous writes before touching the project', async t => {
+  const workspace = createTempWorkspace();
+  t.after(() => workspace.cleanup());
+  for (const [args, message] of [
+    [['genrate'], /Did you mean 'ignorekit generate'/],
+    [['generate', '--chekc'], /Did you mean --check/],
+    [['init', 'web', '--preser', 'node'], /Did you mean --preset/],
+    [['init', 'web', '--preset='], /--preset requires a value/],
+    [['init', 'web', 'extra', '--preset', 'node'], /Unexpected argument "extra"/],
+    [['init', '-x', '--preset', 'node'], /Unknown option -x/],
+    [['create', 'component', '--rules', 'foo'], /Did you mean --rule/],
+    [['explain'], /Config not found: .*ignorekit init.*ignorekit adopt/],
+    [['generate'], /Config not found: .*ignorekit init.*ignorekit adopt/]
+  ]) {
+    let error = '';
+    const result = await runCli(args, {
+      cwd: workspace.root,
+      stderr: { write: text => { error += text; } },
+      stdout: { write() {} }
+    });
+    assert.equal(result.exitCode, 1);
+    assert.match(error, message);
+  }
+  assert.deepEqual(fs.readdirSync(workspace.root), []);
+});
+
+test('search accepts a literal flag after the option terminator', async t => {
+  const workspace = createListFixture();
+  t.after(() => workspace.cleanup());
+  workspace.writeText('dist/components/local/flags.gitignore', '--help\n');
+  let output = '';
+  const result = await runCli(['search', '--', '--help'], {
+    cwd: workspace.root,
+    envVars: { IGNOREKIT_DIST_ROOT: workspace.path('dist'), IGNOREKIT_USER_ROOT: workspace.path('user') },
+    stdout: { write: text => { output += text; } }
+  });
+  assert.equal(result.exitCode, 0);
+  assert.match(output, /local\/flags/);
+});
+
+test('picker shows preset descriptions and rejects a number with trailing junk', async t => {
+  const workspace = createTempWorkspace();
+  t.after(() => workspace.cleanup());
+  workspace.writeJson('dist/presets/team.json', { name: 'team', description: 'Team defaults', components: [] });
+  let output = '';
+  const result = await runCli(['init', '--dry-run'], {
+    cwd: workspace.root,
+    envVars: { IGNOREKIT_DIST_ROOT: workspace.path('dist'), IGNOREKIT_USER_ROOT: workspace.path('user') },
+    stdout: { write: text => { output += text; } },
+    ask: () => '1oops'
+  });
+  assert.match(output, /1\. team\s+Team defaults/);
+  assert.equal(result.exitCode, 1);
+  assert.match(output, /Invalid selection/);
 });

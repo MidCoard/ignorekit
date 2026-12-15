@@ -1,8 +1,7 @@
 'use strict';
 
 const path = require('path');
-const { readJson } = require('../core/json');
-const { normalizeProjectConfig } = require('../config/project-config');
+const { readProjectConfig } = require('../config/project-config');
 const { resolvePresetComponents, resolvePresetChain } = require('../definitions/resolver');
 const { buildResolver } = require('../core/resolver-factory');
 const { parseSignificantLines } = require('../core/text');
@@ -88,8 +87,7 @@ function printComponentDetail(componentId, resolver, options, env, resolvedCompo
 function runExplainWorkflow(options, env) {
   const { stdout, stderr, cwd } = extractStreams(env);
   const configPath = path.resolve(cwd, options.configPath);
-  const rawConfig = readJson(configPath);
-  const config = normalizeProjectConfig(rawConfig);
+  const config = readProjectConfig(configPath);
 
   const projectDir = path.dirname(configPath);
   const resolver = buildResolver({ options, env, projectDirHint: projectDir });
