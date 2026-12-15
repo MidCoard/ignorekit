@@ -277,3 +277,25 @@ test('generate under CI skips confirmation and writes the file', async () => {
     workspace.cleanup();
   }
 });
+
+test('generate names the custom output and declines an unrecognized overwrite answer', async t => {
+  const workspace = createTempWorkspace();
+  t.after(() => workspace.cleanup());
+  workspace.writeJson('ignorekit.json', { version: 1, name: 'demo', custom: ['cache/'] });
+  workspace.writeText('custom.ignore', 'original\n');
+  const questions = [];
+  let output = '';
+  const result = await runCli(['generate', '--output', 'custom.ignore'], {
+    cwd: workspace.root,
+    ask: question => {
+      questions.push(question);
+      return questions.length === 1 ? ' NO ' : 'nope';
+    },
+    stdout: { write: value => { output += value; } }
+  });
+  assert.equal(result.exitCode, 1);
+  assert.equal(questions.length, 2);
+  for (const question of questions) assert.match(question, /custom\.ignore/);
+  assert.match(output, /Preview skipped/);
+  assert.equal(workspace.readText('custom.ignore'), 'original\n');
+});

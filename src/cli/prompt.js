@@ -41,10 +41,22 @@ function isInteractive(env = {}, envStdin) {
 function interpretConfirm(answer, defaultValue = true) {
   const v = String(answer == null ? '' : answer).trim().toLowerCase();
   if (v === '') return defaultValue;
-  if (v === 'n' || v === 'no') return false;
-  // Any other input follows the prompt's configured default.
-  if (v === 'y' || v === 'yes') return true;
-  return defaultValue;
+  // A typo must never authorize an overwrite.
+  return v === 'y' || v === 'yes';
+}
+
+async function previewGitignore(content, { stdout, ask }, { preview, dryRun, output } = {}) {
+  const target = output || '.gitignore';
+  if (!preview && !dryRun) {
+    if (!ask) return;
+    if (!interpretConfirm(await ask(`Show preview of generated ${target}? [Y/n]: `))) {
+      stdout.write('Preview skipped.\n');
+      return;
+    }
+  }
+  stdout.write(`\n--- Preview (${target}) ---\n`);
+  stdout.write(content);
+  stdout.write('--- End preview ---\n\n');
 }
 
 /**
@@ -124,7 +136,7 @@ function createAsk(env) {
   });
 }
 
-module.exports = { createAsk, createConfirm, interpretConfirm, isInteractive, runWithQuestions, readAllLines, DEFAULT_PROMPT };
+module.exports = { previewGitignore, createAsk, createConfirm, interpretConfirm, isInteractive, runWithQuestions, readAllLines, DEFAULT_PROMPT };
 
 /**
  * Drive an interactive question/answer flow.

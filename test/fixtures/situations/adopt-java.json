@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "id": "adopt-java",
+  "workflow": "adopt",
+  "command": "ignorekit adopt server --preset java-gradle --confirm",
+  "existing": ".gradle/\n/private-data/\n",
+  "config": {
+    "version": 1,
+    "name": "server",
+    "preset": "java-gradle",
+    "custom": ["/private-data/"]
+  },
+  "generation": { "enabled": true, "output": ".gitignore" },
+  "expected": { "writes": ["ignorekit.json", ".gitignore"], "rules": [".gradle/", "/private-data/"] }
+}

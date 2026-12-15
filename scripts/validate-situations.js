@@ -5,7 +5,8 @@ const fs = require('fs');
 const path = require('path');
 
 const repoRoot = path.resolve(__dirname, '..');
-const situationsDir = path.join(repoRoot, 'examples', 'situations');
+const fixturesDir = path.join(repoRoot, 'test', 'fixtures', 'situations');
+const examplesDir = path.join(repoRoot, 'examples', 'situations');
 const componentsDir = path.join(repoRoot, 'components');
 const presetsDir = path.join(repoRoot, 'presets');
 
@@ -19,7 +20,8 @@ main();
 
 function main() {
   const errors = [];
-  const situations = readSituations(errors);
+  const situations = readSituations(fixturesDir, errors);
+  if (fs.existsSync(examplesDir)) situations.push(...readSituations(examplesDir, errors));
   const shippedComponents = listDefinitions(componentsDir, '.gitignore');
   const shippedPresets = listDefinitions(presetsDir, '.json');
 
@@ -45,7 +47,7 @@ function main() {
   console.log(`Validated ${situations.length} situation file(s).`);
 }
 
-function readSituations(errors) {
+function readSituations(situationsDir, errors) {
   if (!fs.existsSync(situationsDir)) {
     errors.push(`situations directory is missing: ${situationsDir}`);
     return [];
@@ -183,13 +185,8 @@ function validateExpected(data, label, errors) {
     }
   }
 
-  // Adopt is preview-only without --apply; a situation that expects writes
-  // must include --apply in the command, otherwise the test would always fail
-  // (the workflow returns preview: true and writes nothing).
-  if (data.workflow === 'adopt' && Array.isArray(data.expected.writes) && data.expected.writes.length > 0) {
-    if (!data.command.includes('--apply')) {
-      errors.push(`${label}: adopt with expected.writes requires --apply in command`);
-    }
+  if (typeof data.command === 'string' && /(?:^|\s)--(?:apply|dry-run|check)(?:\s|$)/.test(data.command)) {
+    errors.push(`${label}: expected.writes requires a write command without --apply, --dry-run or --check`);
   }
 }
 

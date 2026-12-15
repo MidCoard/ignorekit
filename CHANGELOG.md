@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-15
+
+### Added
+
+- `adopt --diff` previews the adoption plan and ordered rule changes without prompts or writes. `generate --diff` compares against the saved config and exits successfully on drift.
+- The preset picker and `analyze --suggest-preset` can recommend a preset before the first `.gitignore` exists.
+
+### Migration
+
+- CLI generation now fails on unreadable or missing components. Adoption stops when it cannot analyze the existing file, even with overwrite flags. Correct the input before retrying.
+- Only exact rule matches qualify for automatic extra component selection. Repeated rules and exceptions can produce more entries in `custom` to preserve their relative order.
+
+### Changed
+
+- Grouped the CLI help by task, added preset descriptions and suggestions for mistyped commands and flags, and documented read-only workflows.
+- `generate --check` groups changes by rule position and skips unchanged rules between edits. Large replacements fall back to a single block.
+- Commands reject extra positional arguments and empty option values. Use `--` before a positional argument that starts with a dash.
+
+### Fixed
+
+- `generate` refuses to overwrite its input config, including through a hard link. Generated files preserve escaped spaces at the end of the last rule.
+- `adopt` respects a full “no” at the config prompt. Unrecognized confirmation answers decline the action.
+- Preview and overwrite prompts identify custom output paths. Piping output to a reader that exits early no longer prints a stack trace.
+- Added tracked examples for all three generation workflows so validation works in a fresh checkout.
+
 ## [1.1.0] - 2026-09-10
 
 ### Added

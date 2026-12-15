@@ -11,6 +11,11 @@ const { runCli } = require('../src/cli');
 process.on('SIGINT', () => process.exit(130));
 process.on('SIGTERM', () => process.exit(143));
 
+// Readers such as head may finish before the CLI has flushed every line.
+process.stdout.on('error', error => {
+  if (error.code !== 'EPIPE') throw error;
+});
+
 runCli(process.argv.slice(2), {
   stdout: process.stdout,
   stderr: process.stderr,

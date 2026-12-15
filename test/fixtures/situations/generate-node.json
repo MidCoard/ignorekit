@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "generate-node",
+  "workflow": "generate",
+  "command": "ignorekit generate api/ignorekit.json",
+  "config": {
+    "version": 1,
+    "name": "api",
+    "preset": "node",
+    "custom": ["*.data", "!sample.data"]
+  },
+  "generation": { "enabled": true, "output": ".gitignore" },
+  "expected": { "writes": [".gitignore"], "rules": ["node_modules/", "*.data", "!sample.data"] }
+}

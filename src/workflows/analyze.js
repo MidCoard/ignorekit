@@ -2,12 +2,11 @@
 
 const fs = require('fs');
 const path = require('path');
-const { parseSignificantLines, normalizePattern, normalizePatternExpanded } = require('../core/text');
+const { parseSignificantLines, normalizePatternExpanded } = require('../core/text');
 const { resolvePresetComponents } = require('../definitions/resolver');
 const { buildResolver } = require('../core/resolver-factory');
-const { DIST_ROOT } = require('../core/path');
 const { detectProjectSignals } = require('../detection/project-signals');
-const { formatMatchedComponentsTable, ID_PAD } = require('./_format');
+const { formatMatchedComponentsTable } = require('./_format');
 const { debugError } = require('../core/debug');
 const { MAX_CONTENT_BYTES } = require('../core/constants');
 const { extractStreams } = require('../core/env');
@@ -20,25 +19,25 @@ const { extractStreams } = require('../core/env');
  */
 function matchComponent(inputLines, componentContent) {
   const componentLines = parseSignificantLines(componentContent);
-  // Build a normalized lookup set from input lines, expanding bracket
-  // expressions so that `*.pyc` matches `*.py[cod]`, `Desktop.ini` matches
-  // `[Dd]esktop.ini`, etc. Each input line contributes all its expanded
-  // forms to the set.
-  const normalizedInput = new Set();
-  for (const line of inputLines) {
-    for (const expanded of normalizePatternExpanded(line)) {
-      normalizedInput.add(expanded);
-    }
+  return matchRules(indexRules(inputLines), componentLines);
+}
+
+function indexRules(inputLines) {
+  const exact = new Set(inputLines);
+  const expanded = new Set();
+  for (const rule of exact) {
+    for (const form of normalizePatternExpanded(rule)) expanded.add(form);
   }
+  return { exact, expanded };
+}
+
+function matchRules({ exact, expanded }, componentLines) {
   const matched = [];
   const unmatched = [];
   for (const line of componentLines) {
-    // Check if any expanded form of the component line matches an input line.
-    // This handles both directions: `*.py[cod]` in the component matches
-    // `*.pyc` in the input, and `*.swp` in the input matches `*.sw?` in
-    // the component.
-    const componentExpanded = normalizePatternExpanded(line);
-    const isMatch = componentExpanded.some(form => normalizedInput.has(form));
+    // Similar patterns can inform a suggestion, but only an exact match
+    // can be selected automatically or removed from the custom rule list.
+    const isMatch = exact.has(line) || normalizePatternExpanded(line).some(form => expanded.has(form));
     if (isMatch) {
       matched.push(line);
     } else {
@@ -52,11 +51,12 @@ function matchComponent(inputLines, componentContent) {
   // for lines that inflate the denominator and deflate the match ratio.
   // The matched/unmatched arrays still contain negation lines so that
   // coverage tracking and pattern-equivalence checks work correctly.
-  const positiveLines = componentLines.filter(line => !line.trim().startsWith('!'));
-  const positiveMatched = matched.filter(line => !line.trim().startsWith('!'));
+  const positiveLines = componentLines.filter(line => !line.startsWith('!'));
+  const positiveMatched = matched.filter(line => !line.startsWith('!'));
   const total = positiveLines.length;
   const ratio = total > 0 ? positiveMatched.length / total : 0;
-  return { matched, unmatched, total, ratio, positiveMatched: positiveMatched.length };
+  const exactMatch = componentLines.length > 0 && componentLines.every(line => exact.has(line));
+  return { matched, unmatched, total, ratio, positiveMatched: positiveMatched.length, exactMatch };
 }
 
 const FULL_MATCH_THRESHOLD = 0.8;
@@ -202,14 +202,10 @@ function analyzeGitignore(options, env) {
     }
     rawContent = fs.readFileSync(gitignorePath, 'utf8');
   }
-  // Analyze uses the trimmed form for matching; originalLines preserves the
-  // user's actual byte text so callers (adopt) can carry forward rules with
-  // their original whitespace and quoting intact.
   const inputLines = parseSignificantLines(rawContent);
-  const originalLines = options.keepRawLines ? parseSignificantLines(rawContent, { keepRaw: true }).map(p => p.original) : null;
+  const originalLines = options.keepRawLines ? inputLines.slice() : null;
   const totalInputLines = inputLines.length;
 
-  const distRoot = options.distRoot || process.env.IGNOREKIT_DIST_ROOT || DIST_ROOT;
   const resolver = buildResolver({ options, env, projectDirHint: projectPath });
 
   const matchResult = matchAllComponents(resolver, inputLines, env);
@@ -238,13 +234,14 @@ function analyzeGitignore(options, env) {
  * @returns {{ componentResults: Map, matchedComponents: object[], displayMatchedComponents: object[], unmatchedLines: string[], displayedUnmatchedLines: string[], totalMatchedCount: number }}
  */
 function matchAllComponents(resolver, inputLines, env) {
+  const index = indexRules(inputLines);
   const componentIds = resolver.listComponents();
   const componentResults = new Map();
 
   for (const id of componentIds) {
     try {
       const content = resolver.readComponent(id);
-      const result = matchComponent(inputLines, content);
+      const result = matchRules(index, parseSignificantLines(content));
       if (result.matched.length > 0) {
         componentResults.set(id, result);
       }
@@ -273,27 +270,14 @@ function matchAllComponents(resolver, inputLines, env) {
     component.classification === 'full' || component.matched.length >= 2
   );
 
-  // Compute matched lines coverage (use expanded normalized patterns for dedup)
-  const allMatchedNormalized = new Set();
-  for (const comp of matchedComponents) {
-    for (const line of comp.matched) {
-      for (const expanded of normalizePatternExpanded(line)) {
-        allMatchedNormalized.add(expanded);
-      }
-    }
-  }
-
-  // Compute unmatched lines (using expanded normalized comparison)
-  const unmatchedLines = inputLines.filter(line => {
-    const expanded = normalizePatternExpanded(line);
-    return !expanded.some(form => allMatchedNormalized.has(form));
-  });
+  const covered = new Set(matchedComponents.flatMap(c => c.matched));
+  const unmatchedLines = inputLines.filter(line => !covered.has(line));
 
   // The table may hide low-signal partial matches, but a rule covered by any
   // match remains covered in the custom-rule view.
   const displayedUnmatchedLines = unmatchedLines;
 
-  const totalMatchedCount = matchedComponents.reduce((sum, c) => sum + c.matched.length, 0);
+  const totalMatchedCount = inputLines.length - unmatchedLines.length;
 
   return { componentResults, matchedComponents, displayMatchedComponents, unmatchedLines, displayedUnmatchedLines, totalMatchedCount };
 }
@@ -340,7 +324,7 @@ function scoreAllPresets(resolver, componentResults, totalInputLines, projectPat
     // No presets directory
   }
 
-  const bestPreset = allPresets.length > 0 ? allPresets[0] : null;
+  const bestPreset = allPresets[0]?.score > 0 ? allPresets[0] : null;
   return { allPresets, bestPreset };
 }
 
@@ -364,57 +348,79 @@ function scoreAllPresets(resolver, componentResults, totalInputLines, projectPat
 function runAnalyzeWorkflow(options, env) {
   const { stdout, stderr, cwd } = extractStreams(env);
 
+  const gitignorePath = path.resolve(cwd, options.gitignorePath);
+  const projectPath = options.projectPath || path.dirname(gitignorePath);
+  if (options.allowMissing && !fs.existsSync(gitignorePath)) {
+    const resolver = buildResolver({ options, env, projectDirHint: projectPath });
+    const { bestPreset } = scoreAllPresets(resolver, new Map(), 0, projectPath, env);
+    stdout.write('No .gitignore found. Checking project manifests.\n');
+    if (bestPreset) {
+      stdout.write(`Best preset match: ${bestPreset.id} (${bestPreset.evidence.join(', ')})\n`);
+      stdout.write(`Preview: ignorekit init --preset ${bestPreset.id} --dry-run\n`);
+    } else {
+      stdout.write("No clear match. Browse presets with 'ignorekit list presets'.\n");
+    }
+    return { totalLines: 0, matchedComponents: [], unmatchedLines: [], bestPreset };
+  }
+
   const analysis = analyzeGitignore({
-    gitignorePath: path.resolve(cwd, options.gitignorePath),
-    distRoot: options.distRoot || process.env.IGNOREKIT_DIST_ROOT || DIST_ROOT,
-    userRoot: options.userRoot,
-    workspaceRoot: options.workspaceRoot,
-    projectPath: options.projectPath
+    gitignorePath, distRoot: options.distRoot, userRoot: options.userRoot,
+    workspaceRoot: options.workspaceRoot, projectPath
   }, { stdout, stderr, cwd });
 
   // Header
   stdout.write(`Analyzing: ${path.basename(options.gitignorePath)} (${analysis.totalLines} significant lines)\n\n`);
 
-  // Print matched components
+  // Distinguish a known individual rule from a whole component match.
+  // For example, node_modules/ alone is useful even if most Node rules
+  // are absent. Keep this display separate from automatic extraction.
   const displayMatchedComponents = analysis.displayMatchedComponents;
-  const displayedUnmatchedLines = analysis.displayedUnmatchedLines;
+  const known = new Set(displayMatchedComponents.flatMap(c => c.matched));
+  const individual = new Map();
+  for (const [id, result] of analysis.componentResults) {
+    for (const rule of result.matched) {
+      if (!known.has(rule) && !individual.has(rule)) individual.set(rule, id);
+    }
+  }
+  const individualRules = [...new Set(analysis.inputLines.filter(rule => individual.has(rule)))];
+  const displayedUnmatchedLines = analysis.inputLines.filter(rule => !known.has(rule) && !individual.has(rule));
   const coveragePercent = analysis.totalLines > 0
-    ? Math.round(((analysis.totalLines - analysis.unmatchedLines.length) / analysis.totalLines) * 100)
+    ? Math.round((1 - displayedUnmatchedLines.length / analysis.totalLines) * 100)
     : 0;
 
   stdout.write(`Matched components (${coveragePercent}% coverage):\n`);
   stdout.write(formatMatchedComponentsTable(displayMatchedComponents, { showMissing: true }));
-  stdout.write('\n');
-
-  // Print unmatched lines
-  stdout.write(`Unmatched lines (${displayedUnmatchedLines.length}):\n`);
-  if (displayedUnmatchedLines.length === 0) {
-    stdout.write('  (none — all lines are covered by matched components)\n');
-  } else {
-    for (const line of displayedUnmatchedLines) {
-      stdout.write(`  ${line}\n`);
+  if (!displayMatchedComponents.length) stdout.write('  No strong component matches.\n');
+  if (individualRules.length) {
+    stdout.write('\nIndividual rule matches:\n');
+    for (const rule of individualRules) {
+      // Avoid suggesting unrelated frameworks from one common directory.
+      const label = displayMatchedComponents.length ? rule : `${rule.padEnd(24)} ${individual.get(rule)}`;
+      stdout.write(`  ${label}\n`);
     }
+  }
+  stdout.write(`\nUnmatched lines (${displayedUnmatchedLines.length}):\n`);
+  if (!displayedUnmatchedLines.length) {
+    stdout.write(analysis.totalLines ? '  (none — all lines are covered by matched components)\n' : '  (empty .gitignore)\n');
+  } else {
+    for (const line of displayedUnmatchedLines) stdout.write(`  ${line}\n`);
   }
   stdout.write('\n');
 
   // Preset suggestion
   if (options.suggestPreset) {
-    if (analysis.allPresets.length > 0) {
-      stdout.write('Preset suggestions:\n');
-      for (const ps of analysis.allPresets.slice(0, 3)) {
-        const matchLabel = `${ps.fullCount} of ${ps.componentCount} preset components fully matched`;
-        stdout.write(`  ${ps.id.padEnd(ID_PAD)} ${matchLabel} (score: ${ps.score})\n`);
-        for (const evidence of ps.evidence) {
-          stdout.write(`    ${evidence}\n`);
-        }
-      }
-      stdout.write('\n');
-      stdout.write(`Best preset match: ${analysis.bestPreset.id} (${analysis.bestPreset.fullCount} of ${analysis.bestPreset.componentCount} preset components fully matched)\n`);
-      for (const evidence of analysis.bestPreset.evidence) {
-        stdout.write(`  ${evidence}\n`);
+    const best = analysis.bestPreset;
+    if (best) {
+      stdout.write(`Best preset match: ${best.id}\n`);
+      if (best.fullCount) stdout.write(`  ${best.fullCount} of ${best.componentCount} strong component matches\n`);
+      for (const evidence of best.evidence) stdout.write(`  ${evidence}\n`);
+      const others = analysis.allPresets.slice(1).filter(p => p.evidence.length).slice(0, 2).map(p => p.id);
+      if (others.length) stdout.write(`Other matches: ${others.join(', ')}\n`);
+      if (gitignorePath === path.join(cwd, '.gitignore')) {
+        stdout.write(`Preview: ignorekit adopt --preset ${best.id} --diff\n`);
       }
     } else {
-      stdout.write('No presets available for suggestion.\n');
+      stdout.write("No clear match. Browse presets with 'ignorekit list presets'.\n");
     }
     stdout.write('\n');
   } else {
@@ -423,7 +429,7 @@ function runAnalyzeWorkflow(options, env) {
 
   return {
     totalLines: analysis.totalLines,
-    matchedComponents: displayMatchedComponents.map(c => ({ id: c.id, matched: c.matched.length, total: c.total, classification: c.classification })),
+    matchedComponents: displayMatchedComponents.map(c => ({ id: c.id, matched: c.positiveMatched, total: c.total, classification: c.classification })),
     unmatchedLines: displayedUnmatchedLines,
     bestPreset: analysis.bestPreset ? {
       id: analysis.bestPreset.id,

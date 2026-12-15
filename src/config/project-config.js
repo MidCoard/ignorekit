@@ -1,5 +1,6 @@
 'use strict';
 
+const { readJson } = require('../core/json');
 const { validateProviderConfig } = require('../core/constants');
 
 function normalizeStringArray(value, field) {
@@ -58,4 +59,19 @@ function normalizeProjectConfig(input) {
   };
 }
 
-module.exports = { normalizeProjectConfig };
+function readProjectConfig(filePath) {
+  let raw;
+  try {
+    raw = readJson(filePath);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    throw new Error(`Config not found: ${filePath}. Check the path or run 'ignorekit init' for a new project or 'ignorekit adopt' for an existing one.`, { cause: error });
+  }
+  try {
+    return normalizeProjectConfig(raw);
+  } catch (error) {
+    throw new Error(`Invalid config ${filePath}: ${error.message}`, { cause: error });
+  }
+}
+
+module.exports = { normalizeProjectConfig, readProjectConfig };

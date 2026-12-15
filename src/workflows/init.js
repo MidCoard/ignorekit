@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const { previewGitignore } = require('../cli/prompt');
 const path = require('path');
 const { writeJson } = require('../core/json');
 const { buildProjectConfig } = require('../config/build-config');
@@ -53,56 +54,26 @@ async function runInitWorkflow(options, env) {
   // a breaking change for existing scripts and CI pipelines.
   const configPath = path.join(projectPath, 'ignorekit.json');
   if (!options.dryRun && fs.existsSync(configPath) && !options.overwrite) {
-    throw new Error(`Config already exists: ${configPath}. Use --overwrite to replace it.`);
+    throw new Error(`Config already exists: ${configPath}. Try 'ignorekit generate --diff' in the project directory or use --overwrite to replace it.`);
   }
   const gitignorePath = path.join(projectPath, '.gitignore');
   if (!options.dryRun && fs.existsSync(gitignorePath) && !options.overwrite) {
-    throw new Error(`.gitignore already exists: ${gitignorePath}. Use --overwrite to replace it.`);
-  }
-
-  if (!options.dryRun) {
-    fs.mkdirSync(projectPath, { recursive: true });
-  }
-
-  if (options.git && !options.dryRun) {
-    const gitState = getGitState(projectPath);
-    if (gitState.state === 'inside-parent-repo' && !options.allowNestedGit) {
-      throw new Error(`Refusing to initialize nested Git repo inside ${gitState.root}`);
-    }
+    throw new Error(`.gitignore already exists: ${gitignorePath}. Try 'ignorekit adopt --diff' in the project directory or use --overwrite to replace it.`);
   }
 
   const resolver = buildResolver({ options, env, projectDirHint: projectPath });
-  const gitignore = await generateGitignore({ config, resolver, env });
+  const gitignore = await generateGitignore({ config, resolver, env, strict: true });
 
   if (options.dryRun) {
     stdout.write(`\n--- Preview (ignorekit.json) ---\n`);
     stdout.write(`${JSON.stringify(config, null, 2)}\n`);
-    stdout.write(`--- End preview ---\n\n`);
-    stdout.write(`--- Preview (.gitignore) ---\n`);
-    stdout.write(gitignore);
-    stdout.write(`--- End preview ---\n\n`);
+    stdout.write('--- End preview ---\n');
+    await previewGitignore(gitignore, { stdout }, options);
     stdout.write('Dry run -- no files written or Git repository initialized.\n');
     return { projectPath, configPath, git: null, dryRun: true };
   }
 
-  // Preview: ask instead of auto-showing. When --preview is passed, show the
-  // preview directly (the flag is the explicit answer). When the flag is NOT
-  // passed, ask interactively. In non-interactive mode (no env.ask), skip the
-  // preview entirely — CI doesn't need a preview unless explicitly requested.
-  if (options.preview) {
-    stdout.write(`\n--- Preview (.gitignore) ---\n`);
-    stdout.write(gitignore);
-    stdout.write(`--- End preview ---\n\n`);
-  } else if (env.ask) {
-    const showPreview = await env.ask('Show preview of generated .gitignore? [Y/n]: ');
-    if (!showPreview || showPreview.trim().toLowerCase() !== 'n') {
-      stdout.write(`\n--- Preview (.gitignore) ---\n`);
-      stdout.write(gitignore);
-      stdout.write(`--- End preview ---\n\n`);
-    } else {
-      stdout.write('Preview skipped.\n');
-    }
-  }
+  await previewGitignore(gitignore, { stdout, ask: env.ask }, options);
 
   // Confirm before writing (if env.confirm provided). The CLI dispatch routes
   // through buildCreateEnv, and non-interactive
@@ -112,6 +83,14 @@ async function runInitWorkflow(options, env) {
     if (!proceed) {
       stdout.write('Cancelled — no files written.\n');
       return { projectPath, configPath: null, git: null };
+    }
+  }
+
+  fs.mkdirSync(projectPath, { recursive: true });
+  if (options.git) {
+    const gitState = getGitState(projectPath);
+    if (gitState.state === 'inside-parent-repo' && !options.allowNestedGit) {
+      throw new Error(`Refusing to initialize nested Git repo inside ${gitState.root}`);
     }
   }
 
